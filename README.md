@@ -488,6 +488,7 @@ further below were taken with the VRF work of 1.0.6 and do not apply to hash job
 ./proxichorizo --autotune --bench 10        # fastest kernel variant per GPU, then its hashrate
 ./proxichorizo --selftest vectors.json      # the math against the Proxima node's VRF vectors
 ./proxichorizo ... --api-bind 127.0.0.1:4078   # JSON statistics at /, mmpOS line at /mmpos
+./proxichorizo ... -b 4068                     # the same API with ccminer's option: "echo summary | nc 127.0.0.1 4068", also threads and pool (USAGE.md)
 ./proxichorizo ... --max-temp 85 --log-interval 10 --quiet   # thermal limit per GPU (default 88 C, pauses only that card), console cadence
 ```
 Without a GPU argument the miner takes every GPU in the machine in one process; a GPU that overheats pauses alone and resumes when cool, a GPU with a device error is disabled alone. The console shows a start-up banner, per-GPU lines with temperature, power and clock, share results per GPU and a total line (colours on a terminal, plain text in logs).

@@ -30,5 +30,11 @@ for argument in sys.argv[1:]:
         ['--autotune', '6', '--no-autotune'],
     ]:
         run(args, expected=1, contains='--no-autotune conflicts with --autotune')
+    run(['--help'], contains='-b, --api-bind')
+    for value in ['0', '4068', '127.0.0.1:4068', '127.0.0.1', '0.0.0.0:4078', ':4078']:
+        for flag in ['-b', '--api-bind', '--api-port']:
+            run([flag, value, '--list-variants'], contains='fe')
+    for value in ['70000', 'localhost:4068', '1.2.3.4:x', 'abc']:
+        run(['-b', value, '--list-variants'], expected=1, contains='bad API address')
     print(pathlib.Path(binary).name, count, 'CPU-only startup flag checks passed')
 assert len(sys.argv) > 1, 'provide at least one executable'

@@ -4526,6 +4526,69 @@ static std::string stats_json(Shared &sh, bool mmpos) {
            ",\"gpus_active\":" + std::to_string(active) + ",\"max_temp\":" + std::to_string(sh.con.maxTemp) + ",\"max_mem_temp\":" + std::to_string(sh.con.maxMemTemp) +
            ",\"gpus\":[" + gpus + "]}";
 }
+// ccminer-compatible text API (ccminer's -b / --api-bind, API version 1.9), on the same port as the JSON
+// API. A client sends a bare command ("summary", "threads" or "pool", optionally followed by '|') and gets
+// one line back: KEY=value fields separated by ';', each record closed by '|', then a NUL byte, as ccminer
+// sends it. Rates are kH/s and power is mW, like ccminer. Read-only: seturl, switchpool and quit are not
+// implemented. Fields ccminer has and this miner does not know are 0.
+static std::string cc_field(const std::string &v) {
+    std::string o;
+    for (char c : v) o += (c == ';' || c == '|' || c == '=' || (unsigned char)c < 0x20) ? ' ' : c;
+    return o;
+}
+static std::string ccminer_api(Shared &sh, const std::string &cmd) {
+    if (cmd == "help") return "summary\nthreads\npool\nhelp\n|";
+    if (cmd != "summary" && cmd != "threads" && cmd != "pool") return "";
+    std::lock_guard<std::mutex> l(sh.mu);
+    double up = std::chrono::duration<double>(std::chrono::steady_clock::now() - sh.started).count();
+    uint64_t acc = sh.shares.load() + sh.solutions.load(), rej = sh.rejected.load(), stale = sh.stale.load(), solv = sh.solutions.load();
+    const char *algo = sh.last_txid ? "txid-blake2b" : "vrf";
+    char b[1024]; std::string o;
+    if (cmd == "threads") {
+        for (auto &g : sh.gpus) {
+            double khs = g.rate / 1000.0, watts = g.sens.power > 0 ? g.sens.power : 0;
+            snprintf(b, sizeof b, "GPU=%d;BUS=%d;CARD=%s;TEMP=%.1f;POWER=%u;FAN=%d;RPM=0;FREQ=0;MEMFREQ=0;GPUF=%d;MEMF=%d;"
+                     "KHS=%.2f;KHW=%.5f;PLIM=0;ACC=%llu;REJ=%llu;HWF=0;I=0.0;THR=0|",
+                     g.dev, g.bus_num, cc_field(g.name).c_str(), g.sens.temp < 0 ? 0.0 : (double)g.sens.temp, (unsigned)(watts * 1000.0 + 0.5),
+                     g.sens.fan < 0 ? 0 : g.sens.fan, g.sens.clock < 0 ? 0 : g.sens.clock, g.sens.mem_clock < 0 ? 0 : g.sens.mem_clock,
+                     khs, watts > 0 ? khs / watts : 0.0, (unsigned long long)g.accepted, (unsigned long long)g.rejected);
+            o += b;
+        }
+        return o.empty() ? "|" : o;
+    }
+    if (cmd == "summary") {
+        double total = 0; int active = 0;
+        for (auto &g : sh.gpus) { total += g.rate; if (!g.dead && !g.paused) active++; }
+        snprintf(b, sizeof b, "NAME=ProxiChorizo;VER=" PX_VERSION ";API=1.9;ALGO=%s;GPUS=%d;KHS=%.2f;SOLV=%llu;ACC=%llu;REJ=%llu;"
+                 "ACCMN=%.3f;DIFF=%.6f;NETKHS=0;POOLS=1;WAIT=0;UPTIME=%.0f;TS=%llu|",
+                 algo, active, total / 1000.0, (unsigned long long)solv, (unsigned long long)acc, (unsigned long long)rej,
+                 60.0 * (double)acc / (up >= 1 ? up : 1.0), (double)sh.job.k, up, (unsigned long long)time(nullptr));
+        return b;
+    }
+    std::string hostport = cc_field(sh.url.host) + ":" + std::to_string(sh.url.port);
+    std::string scheme = sh.url.stratum ? (sh.url.tls ? "stratum+ssl://" : "stratum+tcp://") : (sh.url.tls ? "https://" : "http://");
+    snprintf(b, sizeof b, "POOL=%s;ALGO=%s;URL=%s%s;USER=%s;SOLV=%llu;ACC=%llu;REJ=%llu;STALE=%llu;H=%llu;JOB=%s;DIFF=%.6f;"
+             "BEST=0.000000;N2SZ=0;N2=;PING=0;DISCO=0;WAIT=0;UPTIME=%.0f;LAST=0|",
+             hostport.c_str(), algo, scheme.c_str(), hostport.c_str(), cc_field(sh.user.empty() ? sh.name : sh.user).c_str(),
+             (unsigned long long)solv, (unsigned long long)acc, (unsigned long long)rej, (unsigned long long)stale,
+             (unsigned long long)sh.job.slot, cc_field(sh.job.txid ? sh.job.jid : std::to_string(sh.job.id)).c_str(), (double)sh.job.k, up);
+    return b;
+}
+// -b / --api-bind value, as in ccminer: PORT, ADDRESS (port 4068, ccminer's default) or ADDRESS:PORT; "0" turns
+// the API off. Leaves "ADDRESS:PORT" (":PORT" = every interface) or "" in v.
+static bool api_bind_normalize(std::string &v) {
+    if (v.empty() || v == "0") { v.clear(); return true; }
+    size_t c = v.rfind(':');
+    std::string host = c == std::string::npos ? "" : v.substr(0, c), port = c == std::string::npos ? v : v.substr(c + 1);
+    bool digits = !port.empty() && port.find_first_not_of("0123456789") == std::string::npos;
+    if (c == std::string::npos) { if (digits) host = "127.0.0.1"; else { host = v; port = "4068"; digits = true; } }
+    int pn = digits && port.size() <= 5 ? atoi(port.c_str()) : 0;
+    in_addr ia;
+    if (pn < 1 || pn > 65535 || (!host.empty() && inet_pton(AF_INET, host.c_str(), &ia) != 1)) {
+        fprintf(stderr, "bad API address %s: use PORT, ADDRESS or ADDRESS:PORT (IPv4), or 0 for off\n", v.c_str()); return false;
+    }
+    v = host + ":" + std::to_string(pn); return true;
+}
 static void api_server(Shared &sh) {
     std::string host = "127.0.0.1"; int port = 0;
     size_t c = sh.api_bind.rfind(':');
@@ -4537,17 +4600,34 @@ static void api_server(Shared &sh) {
     sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons((unsigned short)port);
     if (inet_pton(AF_INET, host.c_str(), &a.sin_addr) != 1) { logln("stats API: bad bind address " + host); sock_close(ls); return; }
     if (bind(ls, (sockaddr *)&a, sizeof a) != 0 || listen(ls, 8) != 0) { logln("stats API: cannot listen on " + sh.api_bind); sock_close(ls); return; }
-    logln("stats API on http://" + host + ":" + std::to_string(port) + "/  (/mmpos for the mmpOS line)");
+    logln("stats API on http://" + host + ":" + std::to_string(port) + "/  (/mmpos for the mmpOS line; ccminer commands summary, threads, pool)");
     while (!sh.stop) {
         sock_t fd = accept(ls, nullptr, nullptr);
         if (fd == SOCK_INVALID) continue;
         sock_timeout(fd, 3);
         char buf[2048]; ssize_t n = recv(fd, buf, (int)sizeof buf - 1, 0);
-        std::string path = "/";
-        if (n > 0) { buf[n] = 0; std::string req(buf); size_t sp = req.find(' '), sp2 = req.find(' ', sp + 1); if (sp != std::string::npos && sp2 != std::string::npos) path = req.substr(sp + 1, sp2 - sp - 1); }
-        std::string body = stats_json(sh, path.rfind("/mmpos", 0) == 0);
-        std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-        send(fd, resp.data(), (int)resp.size(), MSG_NOSIGNAL);
+        if (n < 0) n = 0;
+        buf[n] = 0; std::string req(buf);
+        if (req.rfind("GET ", 0) == 0) {
+            // HTTP: / and /stats -> JSON, /mmpos -> the mmpOS line, /summary /threads /pool -> the ccminer line as text
+            std::string path = "/";
+            size_t sp2 = req.find(' ', 4); if (sp2 != std::string::npos) path = req.substr(4, sp2 - 4);
+            std::string seg = path.size() > 1 ? path.substr(1, path.find_first_of("/?|", 1) - 1) : "";
+            std::string body = ccminer_api(sh, seg); bool text = !body.empty();
+            if (!text) body = stats_json(sh, path.rfind("/mmpos", 0) == 0);
+            std::string resp = std::string("HTTP/1.1 200 OK\r\nContent-Type: ") + (text ? "text/plain" : "application/json") +
+                               "\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            send(fd, resp.data(), (int)resp.size(), MSG_NOSIGNAL);
+        } else if (n > 0) {
+            // ccminer protocol: "command" or "command|parameter"; an unknown command gets no answer, as in ccminer
+            std::string body = ccminer_api(sh, req.substr(0, req.find_first_of("|\r\n \t")));
+            if (!body.empty()) send(fd, body.c_str(), (int)body.size() + 1, MSG_NOSIGNAL);
+        } else {
+            // a client that sends nothing within the timeout still gets the JSON (as before the ccminer protocol was added)
+            std::string body = stats_json(sh, false);
+            std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            send(fd, resp.data(), (int)resp.size(), MSG_NOSIGNAL);
+        }
         sock_close(fd);
     }
     sock_close(ls);
@@ -4812,7 +4892,8 @@ static void usage() {
         "  --key-file FILE    unencrypted proxima.key (or --seed-hex HEX / NONCE_SEEKER_SEED)\n"
         "  --seed-hex HEX     32-byte seed\n"
         "  --name NAME        seeker name in the pool's statistics (default ProxiChorizo-<pid>)\n"
-        "  --api-bind [H:]P   stats API, JSON at http://H:P/ and the mmpOS line at /mmpos (default off; H defaults to 127.0.0.1)\n"
+        "  -b, --api-bind [H:]P  stats API (default off; H defaults to 127.0.0.1; -b 0 = off): JSON at http://H:P/, the mmpOS\n"
+        "                     line at /mmpos, and ccminer's text API (commands summary, threads, pool) on the same port\n"
         "  -d 0,1,2,3         GPUs to use; without it every GPU mines, in one process, numbered 0.. in PCI bus order as nvidia-smi\n"
         "                     lists them (--gpus and --devices are the same option)\n"
         "  --variant NAME     kernel variant for all GPUs (default: per-platform table; --list-variants)\n"
@@ -4891,7 +4972,7 @@ int main(int argc, char **argv) {
         else if (a == "--key-file") next(keyfile);
         else if (a == "--seed-hex") next(seedhex);
         else if (a == "--name") next(name);
-        else if (a == "--api-bind" || a == "--api-port") next(apiBind);
+        else if (a == "--api-bind" || a == "--api-port" || a == "-b") { next(apiBind); if (!api_bind_normalize(apiBind)) return 1; }
         else if (a == "--gpus" || a == "-d" || a == "--devices") next(gpus);
         else if (a == "--variant") next(variant);
         else if (a == "--selftest") next(selftest);

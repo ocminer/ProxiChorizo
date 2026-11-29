@@ -954,7 +954,8 @@ static void usage() {
         "  --key-file FILE    unencrypted proxima.key (or --seed-hex HEX / NONCE_SEEKER_SEED)\n"
         "  --seed-hex HEX     32-byte seed\n"
         "  --name NAME        seeker name in the pool's statistics (default proxichorizo-<pid>)\n"
-        "  --api-bind [H:]P   stats API, JSON at http://H:P/ and the mmpOS line at /mmpos (default off)\n"
+        "  -b, --api-bind [H:]P  stats API (default off; H defaults to 127.0.0.1; -b 0 = off): JSON at http://H:P/, the mmpOS\n"
+        "                     line at /mmpos, and ccminer's text API (commands summary, threads, pool) on the same port\n"
         "  -d 0,1,2,3         GPUs to use; without it every GPU mines in one process (--list-devices shows them; --gpus/--devices are the same)\n"
         "  --variant NAME     kernel variant for all GPUs (default: per-GPU table; --list-variants)\n"
         "  --autotune [SECS]  measure every variant and iteration count on each GPU first (default 6s per trial)\n"
@@ -1025,7 +1026,7 @@ int main(int argc, char **argv) {
         else if (a == "--key-file") next(keyfile);
         else if (a == "--seed-hex") next(seedhex);
         else if (a == "--name") next(name);
-        else if (a == "--api-bind" || a == "--api-port") next(apiBind);
+        else if (a == "--api-bind" || a == "--api-port" || a == "-b") { next(apiBind); if (!api_bind_normalize(apiBind)) return 1; }
         else if (a == "--gpus" || a == "-d" || a == "--devices") next(gpus);
         else if (a == "--variant") next(variant);
         else if (a == "--kernel-file") next(kernelFile);

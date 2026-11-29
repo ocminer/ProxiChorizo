@@ -190,7 +190,9 @@ about half of that). `--iters 8` is the best launch geometry on every AMD card m
 --name NAME          worker name shown by the pool (default proxichorizo-<pid>)
 -d 0,1,2,3           GPUs to use (default: all of them, one process, numbered in PCI bus order like nvidia-smi;
                      --gpus and --devices are the same option)
---api-bind [H:]PORT  statistics: JSON at http://H:PORT/, mmpOS line at /mmpos (default off)
+-b, --api-bind [H:]PORT  statistics (default off): JSON at http://H:PORT/, mmpOS line at /mmpos and ccminer's
+                     text API on the same port. PORT alone listens on 127.0.0.1; an address alone uses port 4068;
+                     -b 0 = off
 --max-temp N         pause a GPU at N C core temperature, resume 8 C lower after at least 30 s (default 88; 0 = off); only that GPU pauses
 --max-mem-temp N     the same for the memory temperature where the driver reports one (default 92; 0 = off)
 --log-interval N     seconds between the per-GPU and total lines (default 30)
@@ -214,6 +216,32 @@ and one `gpus[]` entry per GPU with `id`, `cuda_device`, `name`, `bus_id`, `bus_
 `paused`, `reason`, `accepted`, `rejected`, `stale`. Fields are only ever added, never removed.
 2.0 adds `algo` (`vrf` or `txid-blake2b`, the kind of the last job), `paused` (the ledger pause of
 library upgrade 6) and `invalid` (GPU results that failed the CPU check and were not sent).
+
+### ccminer-compatible API (`-b`)
+
+The same port also answers ccminer's text protocol (API version 1.9), so monitors written for ccminer
+can read ProxiChorizo. `-b` takes the same values as in ccminer: `-b 4068`, `-b 127.0.0.1:4068`,
+`-b 0.0.0.0:4068` or `-b 0` for off. Unlike ccminer the API is **off unless you pass the option**.
+
+```
+./proxichorizo ... -b 4068
+echo summary | nc 127.0.0.1 4068
+NAME=ProxiChorizo;VER=2.1.3;API=1.9;ALGO=txid-blake2b;GPUS=1;KHS=21937500.00;SOLV=0;ACC=42;REJ=0;ACCMN=1.234;DIFF=38.000000;NETKHS=0;POOLS=1;WAIT=0;UPTIME=2042;TS=1795960000|
+```
+
+| Command | Answer |
+|---|---|
+| `summary` | one record: miner, version, algorithm, active GPUs, total rate, shares, uptime |
+| `threads` | one record per GPU: `GPU`, `BUS`, `CARD`, `TEMP`, `POWER`, `FAN`, `GPUF`, `MEMF`, `KHS`, `KHW`, `ACC`, `REJ` and the other ccminer fields |
+| `pool` | one record: pool address, user, shares, stale shares, slot (`H`), job |
+| `help` | the command list |
+
+Fields are `KEY=value` separated by `;`, every record ends with `|`, and the answer ends with a NUL byte, as
+in ccminer. `KHS` is kH/s (ProxiChorizo's JSON reports H/s), `POWER` is milliwatts, `KHW` is kH/s per watt.
+`DIFF` is the job's difficulty in bits (`job_k` in the JSON). Fields this miner has no value for are `0`
+(`RPM`, `FREQ`, `MEMFREQ`, `PLIM`, `HWF`, `I`, `THR`, `NETKHS`, `BEST`, `PING`, `DISCO`, `WAIT`, `LAST`).
+The API is read-only: ccminer's `seturl`, `switchpool` and `quit` are not implemented and get no answer.
+`GET /summary`, `/threads` and `/pool` return the same lines over HTTP as plain text.
 `hashrate` stays in H/s for both kinds of work (hash work: about 10^10 H/s per GPU).
 
 Hash work (txid-blake2b, 2.0): RTX 5090 ≈ 16.1 GH/s at 450 W (17.3 at 575 W), RTX 5070 Ti ≈ 7.3 GH/s, RX 7900 XTX ≈ 6.3 GH/s,
