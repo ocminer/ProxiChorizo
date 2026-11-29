@@ -16,9 +16,24 @@ own `proxi node mine` controller also supports keyless Blake2b work. Earlier VRF
 work remains available for legacy jobs. All kernels remain readable; the miner
 does not change clocks, power allowances or fans.
 
-Setup: [current quick start](QUICKSTART-v2.1.2.md) · [usage](USAGE.md) · [HiveOS](hiveos/README.md) ·
+Setup: [current quick start](QUICKSTART-v2.1.3.md) · [usage](USAGE.md) · [HiveOS](hiveos/README.md) ·
 [Docker](docker/README.md) · [mmpOS / SMOS](mmpos/README.md) ·
 [ready-to-edit examples](examples/README.md).
+
+### 2.1.3 — ccminer-compatible API (`-b`)
+
+Monitoring tools written for ccminer can now read ProxiChorizo. Start the miner with `-b 4068` (the same
+option and values as in ccminer) and ask for `summary`, `threads` or `pool`:
+
+```
+./proxichorizo -o stratum+tcp://proxi.suprnova.cc:3355 -u YOUR_PROX_ADDRESS.rig1 -p x -b 4068
+echo summary | nc 127.0.0.1 4068
+NAME=ProxiChorizo;VER=2.1.3;API=1.9;ALGO=txid-blake2b;GPUS=1;KHS=20753556.61;SOLV=0;ACC=44;REJ=0;...|
+```
+
+The answers use ccminer's fields and units (API version 1.9). The JSON statistics and the mmpOS line stay on
+the same port, so HiveOS, mmpOS, SMOS and Docker setups work unchanged. The API is read-only and stays off
+unless `-b` or `--api-bind` is given. The GPU kernels are those of 2.1.2. [Details](USAGE.md#ccminer-compatible-api--b).
 
 ### 2.1.2 — padded and split-nonce BLAKE2b jobs
 
@@ -389,9 +404,9 @@ distribution); the Windows archive brings its own. The pool's certificate is che
   PROX address, password empty for Blake2b. Worker name = the rig name. Existing tokens also work.
 * **MMPOS / SMOS:** the same tarball, launchers `mmpos-run.sh` / `smos-run.sh`; pool URL as
   above, user = PROX address (or existing token), password empty for Blake2b (see [USAGE.md](USAGE.md)).
-* **Docker (NVIDIA):** `ocminersupr/proxichorizo:2.1.2` with `TOKEN=YOUR_PROX_ADDRESS`
+* **Docker (NVIDIA):** `ocminersupr/proxichorizo:2.1.3` with `TOKEN=YOUR_PROX_ADDRESS`
   and optionally `POOL_URL` (default `stratum+tcp://proxi.suprnova.cc:3355`); see `docker/README.md`.
-* **Docker (AMD):** `ocminersupr/proxichorizo:2.1.2-amd` (also `:amd`), the OpenCL miner with AMD's
+* **Docker (AMD):** `ocminersupr/proxichorizo:2.1.3-amd` (also `:amd`), the OpenCL miner with AMD's
   ROCm OpenCL runtime inside; the host needs only the amdgpu driver (`--device /dev/kfd --device /dev/dri`).
 
 ### Is it working?
