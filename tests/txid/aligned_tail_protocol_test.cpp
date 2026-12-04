@@ -22,6 +22,7 @@
 #include <condition_variable>
 #include <cassert>
 #include "../../txid_zero_tail.h"
+#include "../../px_tune.h"   // host_common.inc reports wrong results to the tuning module
 #include "../../opencl/host_common.inc"
 
 template<class F> static void await(F f) {

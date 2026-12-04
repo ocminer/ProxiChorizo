@@ -23,6 +23,7 @@
 #include <condition_variable>
 #include <cassert>
 #include "../../txid_blake2b.h"
+#include "../../px_tune.h"   // host_common.inc reports wrong results to the tuning module
 #include "../../opencl/host_common.inc"
 
 int main() {

@@ -11,7 +11,7 @@ RUN chmod 755 /etc/ssl /etc/ssl/certs \
     && apt-get -o Acquire::Retries=3 update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates g++ make python3 ocl-icd-opencl-dev opencl-headers && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY proxichorizo.cu vectors.json txid_blake2b.h txid_zero_tail.h txid_vectors.h ./
+COPY proxichorizo.cu px_tune.h vectors.json txid_blake2b.h txid_zero_tail.h txid_vectors.h ./
 COPY opencl/ opencl/
 COPY scripts/build.py scripts/
 RUN python3 scripts/build.py --kind opencl --output opencl/proxichorizo-cl && strip opencl/proxichorizo-cl
