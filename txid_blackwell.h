@@ -15,9 +15,9 @@ static inline bool bw_device(const cudaDeviceProp &p) {
         if (!strcmp(e, "0")) return false;
         if (!strcmp(e, "1")) return true; // explicit diagnostic override, still self-checked
     }
-    return !strcmp(p.name, "NVIDIA GeForce RTX 5090") || !strcmp(p.name, "GeForce RTX 5090") ||
-           !strcmp(p.name, "NVIDIA GeForce RTX 5080") || !strcmp(p.name, "GeForce RTX 5080") ||
-           !strcmp(p.name, "NVIDIA GeForce RTX 5070 Ti") || !strcmp(p.name, "GeForce RTX 5070 Ti");
+    // Every Blackwell card, not a list of product names: the module is checked against the CPU
+    // at start-up and each job layout takes it only when it is measured faster on this card.
+    return true;
 #else
     (void)p; return false;
 #endif
@@ -55,26 +55,32 @@ struct BlackwellChoice {
     std::array<int,128> choices;
     // A padded tail and an ordinary tail at offset 120 run different PTX kernels.
     int padded_generic = -1;
-    bool enabled = false, legacy_device = false, legacy_all = false, wide_zero = false;
+    bool enabled = false, legacy_device = false, wide_zero = false, platform_capable = false;
     int device = -1, platform = 0, zero_choice = -1;
     explicit BlackwellChoice(const cudaDeviceProp &p) {
         choices.fill(-1); cudaGetDevice(&device);
         enabled = bw_device(p) && device >= 0 && device < 128 && bw_verified[device];
-        legacy_device = aligned_device(p); legacy_all = aligned_all_layouts(p);
+        legacy_device = aligned_device(p);
         platform = platform_profile(p);
-        wide_zero=p.major==6&&p.minor==1;
+        platform_capable = platform_kernels(p);
+        // Both zero-tail launch sizes are timed on every card that runs the native kernel.
+        wide_zero = !(p.major == 12 && p.minor == 0);
     }
     int select_generic(const Params &input, int plen, unsigned grid, HitRec *hits, unsigned *nhit,
                        bool padded, bool compare_zero_tail, std::string &why) {
-        if (platform && plen > 0 && plen % 128 == 113) return 2 + platform;
-        const int native = legacy_device && aligned_shape(plen, legacy_all) ? 1 : 0;
-        if (!enabled || !aligned_placeable(plen)) return native;
+        // Candidates come from the architecture; the card's own timing decides between them.
+        //   0 ordinary kernel, 1 aligned 32-bit counter (Blackwell), 2 Blackwell PTX module,
+        //   3..5 the three word-14 profiles (offset 113; compiled for every other architecture).
+        const bool word14 = platform_capable && plen > 0 && plen % 128 == 113;
+        const bool aligned_ok = legacy_device && aligned_shape(plen, true);
+        const bool ptx_ok = enabled && aligned_placeable(plen);
+        if (!word14 && !aligned_ok && !ptx_ok) return 0;
         int &chosen = padded ? padded_generic : choices[plen % 128];
         if (chosen >= 0) return chosen;
-        if (const char *e = getenv("PX_TXID_BW")) if (!strcmp(e, "1")) return chosen = 2;
+        if (const char *e = getenv("PX_TXID_BW")) if (!strcmp(e, "1") && ptx_ok) return chosen = 2;
         Params p = input; p.mask = ~0ULL;
         const uint64_t stride = (uint64_t)grid * TXID_TPB;
-        if (!stride || stride > (1ULL << 30)) return chosen = native;
+        if (!stride || stride > (1ULL << 30)) return chosen = 0;
         const uint32_t iters = (uint32_t)std::min<uint64_t>(256, (1ULL << 31) / stride);
         const uint64_t count = stride * iters, first = 0xa1b2000000000000ULL;
         cudaEvent_t begin = nullptr, end = nullptr;
@@ -93,6 +99,7 @@ struct BlackwellChoice {
             AlignedSearch cache;
             cache.fast = mode == 2 || mode == ordinary_ptx;
             cache.allow_bw_tail = mode != ordinary_ptx;
+            cache.platform = mode >= 3 && mode <= 5 ? mode - 2 : 0;
             // Let each kernel reach its own power/clock operating point before
             // timing it. A cold, few-millisecond sample can pick a slower path.
             for (int phase = 0; phase < 2; ++phase) {
@@ -116,35 +123,58 @@ struct BlackwellChoice {
                 if (phase) ms = total_ms / samples;
             }
         };
-        float a = 0, b = 0, zero = 0, ordinary = 0;
-        // Every pair has a symmetric A/B/B/A order on the identical input,
-        // nonce range and geometry. Measure the winner once for both comparisons.
-        const int modes[] = {native, 2, 6, ordinary_ptx, ordinary_ptx, 6, 2, native};
-        for (int mode : modes) {
-            if (mode == 6 && !compare_zero_tail) continue;
-            if (mode == ordinary_ptx && !measure_ordinary) continue;
-            float ms = 0; sample(mode, ms);
-            if (mode == ordinary_ptx) ordinary += ms;
-            else if (mode == 6) zero += ms;
-            else if (mode == 2) b += ms;
-            else a += ms;
-        }
+        float t[9] = {}, zero = 0, ordinary = 0;
+        // Every contender runs once in each direction (A/B/../B/A) on the identical input,
+        // nonce range and geometry.
+        std::vector<int> order{0};
+        if (aligned_ok) order.push_back(1);
+        if (ptx_ok) order.push_back(2);
+        if (word14) { order.push_back(3); order.push_back(4); order.push_back(5); }
+        if (compare_zero_tail) order.push_back(6);
+        if (measure_ordinary) order.push_back(ordinary_ptx);
+        // The best arm of each: a disturbance from outside only ever makes an arm slower.
+        auto best = [](float &slot, float ms) { if (ms > 0 && (!(slot > 0) || ms < slot)) slot = ms; };
+        for (int pass = 0; pass < 3; ++pass)
+            for (size_t i = 0; i < order.size(); ++i) {
+                const int mode = order[pass == 1 ? order.size() - 1 - i : i];
+                float ms = 0; sample(mode, ms);
+                if (mode == ordinary_ptx) best(ordinary, ms);
+                else if (mode == 6) best(zero, ms);
+                else best(t[mode], ms);
+            }
         if (begin) cudaEventDestroy(begin);
         if (end) cudaEventDestroy(end);
         if (err != cudaSuccess) { why = cudaGetErrorString(err); return -1; }
-        if (!(a > 0 && b > 0)) { why = "invalid Blackwell calibration timing"; return -1; }
-        chosen = b < a * 0.98f ? 2 : native;
+        if (!(t[0] > 0)) { why = "invalid kernel calibration timing"; return -1; }
+        // The native choice first. A profile qualified on this architecture is kept unless it is
+        // measurably slower here; anything else must win by 2%.
+        int native = 0;
+        if (aligned_ok && t[1] > 0 && t[1] < t[0] * 0.98f) native = 1;
+        if (word14) {
+            const int prior = platform ? 2 + platform : 0;
+            if (prior && t[prior] > 0 && t[prior] < t[0] * 1.02f) native = prior;
+            for (int m = 3; m <= 5; ++m) if (t[m] > 0 && t[m] < t[native] * 0.98f) native = m;
+        }
+        const float a = t[native], b = t[2];
+        chosen = ptx_ok && b > 0 && b < a * 0.98f ? 2 : native;
         // Near a crossover, time the first real ordinary job as usual.
         if (measure_ordinary && ordinary > 0 && (ordinary < a * 0.92f || ordinary > a * 1.08f))
             choices[120] = ordinary < a ? 2 : native;
-        fprintf(stderr, "GPU %d: hash layout %d selects %s (native %.3f ms, Blackwell %.3f ms)\n",
-            device, plen % 128, chosen == 2 ? "Blackwell" : "native", a * 0.5f, b * 0.5f);
+        {
+            static const char *names[] = {"ordinary", "aligned", "Blackwell", "profile 256", "profile 512", "profile 512 planned"};
+            std::string timings;
+            for (int m = 0; m <= 5; ++m) if (t[m] > 0) {
+                char one[64]; snprintf(one, sizeof one, "%s%s %.3f ms", timings.empty() ? "" : ", ", names[m], t[m]);
+                timings += one;
+            }
+            fprintf(stderr, "GPU %d: hash layout %d selects %s (%s)\n", device, plen % 128, names[chosen], timings.c_str());
+        }
         if (compare_zero_tail) {
             const float incumbent = chosen == 2 ? b : a;
             if (!(zero > 0)) { why = "invalid zero-tail calibration timing"; return -1; }
             zero_choice = zero < incumbent * 0.98f ? 6 : chosen;
             fprintf(stderr, "GPU %d: aligned-tail job selects %s (existing %.3f ms, zero-tail %.3f ms)\n",
-                    device, zero_choice == 6 ? "zero-tail" : "existing kernel", incumbent * 0.5f, zero * 0.5f);
+                    device, zero_choice == 6 ? "zero-tail" : "existing kernel", incumbent, zero);
         }
         return chosen;
     }
@@ -192,10 +222,12 @@ struct BlackwellChoice {
             }
         };
         float a = 0, b = 0, wide = 0;
-        const std::vector<int> modes=wide_zero?std::vector<int>{baseline,6,7,7,6,baseline}:std::vector<int>{baseline,6,6,baseline};
-        for (int mode : modes) {
+        auto best = [](float &slot, float ms) { if (ms > 0 && (!(slot > 0) || ms < slot)) slot = ms; };
+        const std::vector<int> order=wide_zero?std::vector<int>{baseline,6,7}:std::vector<int>{baseline,6};
+        for (int pass = 0; pass < 3; ++pass) for (size_t i = 0; i < order.size(); ++i) {
+            const int mode = order[pass == 1 ? order.size() - 1 - i : i];
             float ms = 0; sample(mode, ms);
-            if (mode == 6) b += ms; else if(mode==7)wide+=ms;else a += ms;
+            if (mode == 6) best(b, ms); else if (mode == 7) best(wide, ms); else best(a, ms);
         }
         if (begin) cudaEventDestroy(begin);
         if (end) cudaEventDestroy(end);
@@ -205,9 +237,9 @@ struct BlackwellChoice {
             zero_tail_blocks[device]=512;zero_choice=6;
         }
         fprintf(stderr, "GPU %d: aligned-tail job selects %s (existing %.3f ms, zero-tail %.3f ms)\n",
-                device, zero_choice == 6 ? "zero-tail" : "existing kernel", a * .5f, b * .5f);
+                device, zero_choice == 6 ? "zero-tail" : "existing kernel", a, b);
         if(wide_zero)fprintf(stderr,"GPU %d: zero-tail launch %u threads (512-thread %.3f ms)\n",device,
-            device>=0&&device<128&&zero_tail_blocks[device]==512?512u:256u,wide*.5f);
+            device>=0&&device<128&&zero_tail_blocks[device]==512?512u:256u,wide);
         return zero_choice;
     }
 

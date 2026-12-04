@@ -22,8 +22,8 @@ zero_tail_kernel(const ParamsCore p, uint64_t nbase, uint64_t count,
 static inline void launch_zero_tail(unsigned grid, unsigned block, cudaStream_t stream,
         const Params &p, uint64_t first, uint64_t count, uint32_t iters, HitRec *hits, unsigned *nhit,
         unsigned forced_block = 0) {
-    // A wider Pascal candidate is compared with BOTH previous choices. Never
-    // replace a card's faster old zero-tail kernel merely because it shares SM61.
+    // The 512-thread launch is compared with the 256-thread one and with the previous choice on
+    // each card (BlackwellChoice::select); a card keeps whichever it measures fastest.
     int device=-1;cudaGetDevice(&device);
     const unsigned selected_block=forced_block?forced_block:device>=0&&device<128?zero_tail_blocks[device]:256;
     if(selected_block==512) {
@@ -56,7 +56,8 @@ struct CudaZeroTailSearch : CudaSearch {
 static inline int cuda_zero_tail_selfcheck(std::string &why) {
     CudaZeroTailSearch search;int rc=zero_tail_selfcheck(std::ref(search),why);
     int device=-1;cudaDeviceProp prop{};cudaGetDevice(&device);cudaGetDeviceProperties(&prop,device);
-    if(!rc&&prop.major==6&&prop.minor==1){search.chosen_block=512;std::string wide;rc=zero_tail_selfcheck(std::ref(search),wide);why+="; 512-thread "+wide;}
+    // The 512-thread launch may be chosen on every card that runs this kernel.
+    if(!rc&&!(prop.major==12&&prop.minor==0)){search.chosen_block=512;std::string wide;rc=zero_tail_selfcheck(std::ref(search),wide);why+="; 512-thread "+wide;}
     return rc;
 }
 } // namespace txid

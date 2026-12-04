@@ -10,8 +10,10 @@
 #define CK(x) do { auto e=(x); if(e!=cudaSuccess){fprintf(stderr,"CUDA %s: %s\n",#x,cudaGetErrorString(e));return 2;} } while(0)
 int main(int argc,char**argv) {
     CK(cudaSetDevice(0));cudaDeviceProp prop;CK(cudaGetDeviceProperties(&prop,0));
-    const int profile=txid::platform_profile(prop);
-    if(!profile && (prop.major!=12||prop.minor!=0)){fprintf(stderr,"This kernel test requires SM120 or a qualified aligned platform profile\n");return 2;}
+    // Any architecture: Blackwell tests the aligned search, every other one its word-14 profile
+    // (PX_TXID_TEST_PROFILE=1..3 picks another of the three forms).
+    int profile=txid::platform_kernels(prop)?(txid::platform_profile(prop)?txid::platform_profile(prop):2):0;
+    if(const char*e=getenv("PX_TXID_TEST_PROFILE"))if(txid::platform_kernels(prop)&&atoi(e)>=1&&atoi(e)<=3)profile=atoi(e);
     std::string why;int rc=txid::aligned_selfcheck(why,false,false,profile);fprintf(stderr,"%s: %s\n",rc?"FAIL":"PASS",why.c_str());if(rc)return rc;
     unsigned cases=argc>1?atoi(argv[1]):40;
     uint64_t seed=0xd31e7b49a1c4f652ULL,total=0,hits=0;

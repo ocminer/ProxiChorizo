@@ -123,13 +123,18 @@ static int tail_choice(unsigned grid,const ParamsCore &input,uint64_t fixed,cons
     // one mining-sized timed launch. The second pass reverses the clock drift.
     float warm = 0;
     while (warm < 75.f) warm += timed_launch(0);
+    // Three passes, the middle one reversed, and the best arm of each kernel: a disturbance from
+    // outside (another process on the card, a clock step) only ever makes an arm slower, and no
+    // kernel has two arms next to each other.
     float times[4] = {};
-    for (int mode : {0,1,2,3,3,2,1,0}) {
+    for (int pass = 0; pass < 3; ++pass) for (int i = 0; i < 4; ++i) {
+        const int mode = pass == 1 ? 3 - i : i;
         timed_launch(mode);
         float total = 0;
         unsigned samples = 0;
         do { total += timed_launch(mode); ++samples; } while (total < 24.f);
-        times[mode] += total / samples;
+        const float ms = total / samples;
+        if (!(times[mode] > 0) || ms < times[mode]) times[mode] = ms;
     }
     chosen=times[2]<times[1]?2:1;
     if (times[3] < times[chosen] * .99f) chosen = 3;
@@ -138,7 +143,7 @@ static int tail_choice(unsigned grid,const ParamsCore &input,uint64_t fixed,cons
     if(force&&!strcmp(force,"2"))chosen=2;
     if(force&&!strcmp(force,"3"))chosen=3;
     fprintf(stderr,"GPU %d: Blackwell long-job tuning selects %s (existing %.3f ms, zero-tail LB2 %.3f ms, LB3 %.3f ms, 768-thread %.3f ms)\n",dev,
-        chosen==1?"zero-tail LB2":chosen==2?"zero-tail LB3":chosen==3?"zero-tail 768-thread":"existing kernel",times[0]*.5f,times[1]*.5f,times[2]*.5f,times[3]*.5f);
+        chosen==1?"zero-tail LB2":chosen==2?"zero-tail LB3":chosen==3?"zero-tail 768-thread":"existing kernel",times[0],times[1],times[2],times[3]);
     checked(cudaEventDestroy(begin));checked(cudaEventDestroy(end));checked(cudaFree(hits));checked(cudaFree(nhit));
     choices.mode[dev].store(chosen);return chosen;
 }

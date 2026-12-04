@@ -5013,11 +5013,13 @@ int main(int argc, char **argv) {
         for (int d : devs) {
             CUDA_CHECK(cudaSetDevice(d)); cudaDeviceProp prop; CUDA_CHECK(cudaGetDeviceProperties(&prop, d));
             std::string why; auto t0 = std::chrono::steady_clock::now(); int r = txid::cuda_selfcheck(why);
-            if (!r && txid::platform_profile(prop)) {
-                std::string extra; r = txid::aligned_selfcheck(extra, false, false, txid::platform_profile(prop)); why += "; platform " + extra;
+            // Every kernel the start-up timing may choose on this architecture is checked first.
+            for (int profile = 1; !r && profile <= 3 && txid::platform_kernels(prop); ++profile) {
+                std::string extra; r = txid::aligned_selfcheck(extra, false, false, profile);
+                if (profile == 1) why += "; word-14 profiles " + extra; else if (r) why += "; " + extra;
             }
             if (!r && txid::aligned_device(prop)) {
-                std::string extra; r = txid::aligned_selfcheck(extra, txid::aligned_all_layouts(prop)); why += "; " + extra;
+                std::string extra; r = txid::aligned_selfcheck(extra, true); why += "; " + extra;
             }
             if (!r && txid::bw_device(prop)) {
                 std::string extra; r = txid::bw_selfcheck(prop, extra); why += "; " + extra;
@@ -5037,7 +5039,7 @@ int main(int argc, char **argv) {
             std::vector<uint8_t> prefix((size_t)std::max(0, txidPrefix)); for (size_t i = 0; i < prefix.size(); i++) prefix[i] = (uint8_t)(i * 31 + 7);
             if (txidZeroTail) std::fill(prefix.end() - 120, prefix.end(), 0);
             txid::Params p; txid::Shape shp = txid::prepare(prefix.data(), (int)prefix.size(), 40, p);
-            bool aligned = txid::aligned_device(prop) && txid::aligned_shape((int)prefix.size(), txid::aligned_all_layouts(prop)); txid::AlignedSearch aligned_cache;
+            bool aligned = false; txid::AlignedSearch aligned_cache;
             txid::HitRec *dh; unsigned *dn; CUDA_CHECK(cudaMalloc(&dh, sizeof(txid::HitRec) * TXID_MAX_HITS)); CUDA_CHECK(cudaMalloc(&dn, 4)); CUDA_CHECK(cudaMemset(dn, 0, 4));
             unsigned grid = prop.multiProcessorCount * 16; if (const char *e = getenv("PX_TXID_GRID")) grid = atoi(e);
             txid::BlackwellChoice choice(prop); std::string choice_error;

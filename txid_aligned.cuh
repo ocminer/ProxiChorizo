@@ -4,39 +4,34 @@
 #include <cstdlib>
 
 namespace txid {
-// Qualified word-14 layout profiles. Other cards and layouts keep their old
-// kernels; a family name alone is not evidence that a profile is faster.
+// Word-14 layout profiles by architecture. The profile measured on one card of an architecture
+// is the starting choice for every card of it; the start-up timing (BlackwellChoice) keeps it
+// only where it is not slower and may pick another of the three forms.
 static inline int platform_profile(const cudaDeviceProp &p) {
     if (const char *e = getenv("PX_TXID_PLATFORM")) if (!strcmp(e, "0")) return 0;
-    const std::string name(p.name);
-    if (p.major == 8 && p.minor == 9 && name.find("RTX 4070 Ti SUPER") != std::string::npos) return 1;
-    if (p.major == 8 && p.minor == 6 && (name == "NVIDIA GeForce RTX 3070" || name == "GeForce RTX 3070")) return 2;
-    if (p.major == 6 && p.minor == 1 && name.find("GTX 1080 Ti") != std::string::npos) return 3;
+    if (p.major == 8 && p.minor == 9) return 1;   // Ada: 256 threads (measured on an RTX 4070 Ti SUPER)
+    if (p.major == 8 && p.minor == 6) return 2;   // Ampere: 512 threads (measured on an RTX 3070)
+    if (p.major == 6 && p.minor == 1) return 3;   // Pascal: 512 threads with the round-0/1 plan (GTX 1080 Ti)
     return 0;
+}
+// The architectures platform_kernel is compiled for (every one but Blackwell, which has its own).
+static inline bool platform_kernels(const cudaDeviceProp &p) {
+    if (const char *e = getenv("PX_TXID_PLATFORM")) if (!strcmp(e, "0")) return false;
+    return !(p.major == 12 && p.minor == 0);
 }
 #ifdef PX_BW_PTX
 extern "C" void txid_bw_launch(int, unsigned, unsigned, cudaStream_t, const ParamsCore &,
     uint32_t, uint64_t, uint32_t, uint32_t, HitRec *, unsigned *, uint32_t, const Plan01 &, bool);
 #endif
-// Only measured devices and message layouts use this search. Other devices and
-// all unlisted layouts retain their existing kernels, including block straddles.
+// The aligned search exists for Blackwell. Every Blackwell card may use it; a layout takes it
+// only where the card's own timing prefers it.
 static inline bool aligned_device(const cudaDeviceProp &p) {
-    if (const char *e = getenv("PX_TXID_ALIGNED")) {
-        if (!strcmp(e, "0")) return false;
-        if (!strcmp(e, "1")) return p.major == 12 && p.minor == 0;   // diagnostics: any SM120 device
-    }
-    return p.major == 12 && p.minor == 0 &&
-        (!strcmp(p.name, "NVIDIA GeForce RTX 5090") || !strcmp(p.name, "GeForce RTX 5090") ||
-         // measured 2026-11-14: 16.20 -> 16.59 GH/s (+2.4%) at the 369-byte layout, exact on 54960 CPU/GPU nonces
-         !strcmp(p.name, "NVIDIA RTX PRO 6000 Blackwell Server Edition"));
+    if (const char *e = getenv("PX_TXID_ALIGNED")) if (!strcmp(e, "0")) return false;
+    return p.major == 12 && p.minor == 0;
 }
 // every layout whose four counter bytes fit 4-aligned inside extranonce2 (message bytes plen+2..plen+7) and whose
 // nonce bytes stay in one block: plen % 4 != 3 and plen % 128 <= 120
 static inline bool aligned_placeable(int plen) { int off = plen % 128; return plen > 0 && off <= 120 && plen % 4 != 3; }
-static inline bool aligned_all_layouts(const cudaDeviceProp &p) {
-    if (const char *e = getenv("PX_TXID_ALIGNED")) if (!strcmp(e, "1")) return p.major == 12 && p.minor == 0;
-    return p.major == 12 && p.minor == 0 && !strcmp(p.name, "NVIDIA RTX PRO 6000 Blackwell Server Edition");
-}
 static inline bool aligned_shape(int plen, bool all = false) {
     int off = plen % 128;
     // prefix % 8 == 0: the ordinary kernel already sees a whole nonce word; measured -0.07..-0.33% aligned (PRO 6000)
@@ -99,7 +94,7 @@ struct AlignedSearch {
 template <bool PLAN, int BLOCK> __global__ void __launch_bounds__(BLOCK, 1)
 platform_kernel(const ParamsCore p, const Plan01 q, uint32_t low, uint64_t fixed,
                 uint32_t full, uint32_t tail, HitRec *hits, unsigned *nhit) {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 610 || __CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890)
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ != 1200
     const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x, stride = gridDim.x * blockDim.x;
     uint32_t n = low + gid, limit = full + (gid < tail);
     for (uint32_t i = 0; i < limit; ++i, n += stride) {
