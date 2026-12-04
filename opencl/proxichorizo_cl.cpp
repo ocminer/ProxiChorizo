@@ -30,6 +30,7 @@
 #include <set>
 
 #include "../txid_zero_tail.h"   // txid-blake2b work of library upgrade 6: CPU reference and per-job precomputation
+#include "../px_tune.h"         // optional GPU tuning (power limit, clocks, fan); used by host_common.inc
 #include "host_common.inc"
 #include "kernel_blob.h"
 
@@ -1022,6 +1023,7 @@ static void usage() {
         "  --hash-bench [SECS] measure the hash rate (GH/s) on every selected GPU and exit (--hash-prefix-len N, default 600)\n"
         "  --hash-zero-tail   benchmark the padded layout (use --hash-prefix-len 504)\n"
         "  --hash-launch-ms N target length of one hash launch (default 40)\n", CONSOLE_USAGE);
+    fputs(pxtune::USAGE, stderr);
 }
 
 // -d 0,1,2,3 (also "all"): device indices, each once, within the device count
@@ -1044,7 +1046,7 @@ static bool parse_devices(const std::string &gpus, int ndev, std::vector<int> &d
 
 // Ctrl-C / SIGTERM: one summary line, then out
 static Shared *g_sh = nullptr;
-static void on_signal(int) {
+static void finish_stop() {
     if (g_sh) {
         char b[200];
         snprintf(b, sizeof b, "\n%s stopped: accepted %llu, rejected %llu, stale %llu, uptime %s\n", now_str().c_str(), (unsigned long long)g_sh->shares.load(),
@@ -1053,12 +1055,15 @@ static void on_signal(int) {
     }
     _Exit(0);
 }
+// An interrupt first lets the tuning module put the cards back (it then calls finish_stop itself).
+static void on_signal(int) { if (pxtune::hand_over()) return; finish_stop(); }
 
 int main(int argc, char **argv) {
     std::string proxi, token, tokenFile, keyfile, seedhex, name, selftest, gpus, variant, apiBind, kernelFile, user, checkPool;
     int groups = 0, iters = 0; double bench = 0, autotuneSecs = 0; bool noAutotune = false; bool fetest = false, listVariants = false, listDevices = false, verify = false, verifyPipeline = false;
     double txidBench = 0; bool txidSelftest = false, txidZeroTail = false; int txidPrefix = 600, txidLaunchMs = 40;
     ConsoleOpts con;
+    pxtune::Settings tune; std::string tune_error;   // optional GPU tuning (px_tune.h)
     sock_init();
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -1098,6 +1103,7 @@ int main(int argc, char **argv) {
         else if (a == "--hash-prefix-len") { std::string s; next(s); txidPrefix = atoi(s.c_str()); }
         else if (a == "--hash-launch-ms") { std::string s; next(s); txidLaunchMs = std::max(5, std::min(1000, atoi(s.c_str()))); }
         else if (parse_console_opt(a, i, argc, argv, con)) {}
+        else if (pxtune::parse_opt(a, i, argc, argv, tune, tune_error)) { if (!tune_error.empty()) { fprintf(stderr, "%s\n", tune_error.c_str()); return 1; } }
         else { fprintf(stderr, "unknown option %s\n\n", a.c_str()); usage(); return 1; }
     }
     if (noAutotune && autotuneSecs > 0) { fprintf(stderr, "--no-autotune conflicts with --autotune\n"); return 1; }
@@ -1135,6 +1141,11 @@ int main(int argc, char **argv) {
     };
     if (txidSelftest) return hash_selfcheck();
     if (txidBench > 0) {
+        {   // the benchmark runs with the requested tuning, so a setting can be measured without a pool
+            std::vector<std::pair<std::string, std::string>> tuned;
+            for (int dv : devs) { char bus[32]; snprintf(bus, sizeof bus, "0000:%02x:00.0", g_devs[dv].bus); tuned.push_back({bus, "GPU " + std::to_string(dv)}); }
+            pxtune::apply_all(tuned, tune, [](const std::string &line) { fprintf(stderr, "%s\n", line.c_str()); }, nullptr);
+        }
         if (hash_selfcheck()) return 1;
         for (int dv : devs) {
             ClDev &d = g_devs[dv]; TxProg *tp = get_txprog(d); cl_int err;
@@ -1278,6 +1289,11 @@ int main(int argc, char **argv) {
     if (!keyGiven) log_warn("no --key-file: mining txid-blake2b hash jobs only (library upgrade 6, from slot 197000); VRF jobs before it need the key");
     logln("ProxiChorizo " PX_VERSION " (OpenCL): " + (keyGiven ? "key " + hexs(pk, 32) : std::string("no key (hash jobs only)")) + ", " + (sh.url.stratum ? "stratum " : "job server ") + sh.url.host + ":" + std::to_string(sh.url.port) + ", " + std::to_string(devs.size()) + " GPU(s), " + (sh.url.stratum ? "user " + sh.user : "name " + sh.name));
     for (auto &g : sh.gpus) if (read_sensors(g.bus).temp < 0) log_warn(gpu_tag(g) + ": no temperature sensor readable (hwmon), the thermal limit is not enforced on it");
+    {
+        std::vector<std::pair<std::string, std::string>> tuned;
+        for (auto &g : sh.gpus) tuned.push_back({g.bus, gpu_tag(g)});
+        pxtune::apply_all(tuned, tune, [](const std::string &line) { logln(line); }, finish_stop);
+    }
     g_sh = &sh; signal(SIGINT, on_signal); signal(SIGTERM, on_signal);
     std::vector<std::thread> th;
     if (sh.url.stratum) th.emplace_back(stratum_client, std::ref(sh));
