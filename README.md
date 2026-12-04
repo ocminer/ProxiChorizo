@@ -14,19 +14,56 @@ negotiation and ordinary-job fallback are available on both GPU backends.
 [Solo mining](USAGE.md#2-solo-mining--your-own-node-and-proxi-node-mine) against your
 own `proxi node mine` controller also supports keyless Blake2b work. Earlier VRF
 work remains available for legacy jobs. All kernels remain readable; the miner
-does not change clocks, power allowances or fans.
+does not change clocks, power allowances or fans unless you give one of the [tuning options](USAGE.md#6c-gpu-tuning-optional).
 
 Setup: [current quick start](QUICKSTART-v2.1.4.md) · [usage](USAGE.md) · [HiveOS](hiveos/README.md) ·
 [Docker](docker/README.md) · [mmpOS / SMOS](mmpos/README.md) ·
 [ready-to-edit examples](examples/README.md).
 
-### 2.1.4 — the fast kernels on every card of an architecture
+### 2.1.4 — tuning options, and the fast kernels on every card of an architecture
 
-Until now several kernels were switched on by product name, so only the cards we had measured used
-them. 2.1.4 enables them per GPU architecture: every Blackwell card gets the Blackwell module, every AMD
-card the split-nonce, scheduled and planned kernels. Each card times its candidates at start-up and
-keeps a kernel only where it is not slower on that card; every kernel that can be chosen is checked
-against the CPU first.
+**New: optional GPU tuning from the miner's command line.** Power limit, core clock lock, core and
+memory clock offsets, memory clock lock and fan speed, per GPU:
+
+```
+sudo ./proxichorizo -o stratum+tcp://proxi.suprnova.cc:3355 -u YOUR_PROX_ADDRESS.rig1 -p x \
+     --plimit 300 --core-offset 200 --mem-clock 810 --fan 70
+```
+
+| Option | What it does |
+|---|---|
+| `--plimit W` | power limit in watts, within the range the card reports |
+| `--lock-cclock MHz` | lock the core clock |
+| `--core-offset MHz` | shift the core clock curve; positive runs the same clock at a lower voltage point |
+| `--mem-clock MHz` | lock the memory clock |
+| `--mem-offset MHz` | shift the memory clock |
+| `--fan PCT` | fixed fan speed in percent |
+
+Every option takes one value for all GPUs or a comma list in GPU order (`--plimit 450,300`). Nothing
+is changed unless you give an option. The settings need root (Linux) or administrator rights; without
+them, or on a card that lacks a control, the miner says which setting was skipped and mines as before.
+The previous settings return when the miner exits. Values outside the range the card reports are
+refused, and three results failing the CPU check take a core offset back.
+
+Measured on an RTX 5080, padded pool job, 45 seconds per setting:
+
+| Setting | Hashrate | Power | Efficiency |
+|---|---:|---:|---:|
+| default | 12.09 GH/s | 400 W | 30.2 MH/J |
+| `--core-offset 200` | 12.59 GH/s | 400 W | 31.5 MH/J |
+| `--plimit 300` | 11.07 GH/s | 300 W | 36.9 MH/J |
+| `--plimit 300 --core-offset 300` | 11.94 GH/s | 300 W | 39.8 MH/J |
+
+On an RTX 5090, `--plimit 480` mined at 21.0 GH/s and 43.9 MH/J on the pool (default: 22.9 GH/s at
+600 W, 38 MH/J). Clock offsets are at your own risk: the stable range differs from card to card. On AMD
+cards the power limit is available; clock and voltage controls are not part of this version.
+[Details](USAGE.md#6c-gpu-tuning-optional).
+
+**The fast kernels on every card of an architecture.** Until now several kernels were switched on by
+product name, so only the cards we had measured used them. 2.1.4 enables them per GPU architecture:
+every Blackwell card gets the Blackwell module, every AMD card the split-nonce, scheduled and planned
+kernels. Each card times its candidates at start-up and keeps a kernel only where it is not slower on
+that card; every kernel that can be chosen is checked against the CPU first.
 
 | Card | Job | 2.1.3 | 2.1.4 |
 |---|---|---:|---:|
@@ -187,14 +224,14 @@ CUDA and OpenCL still verify every submitted hit on the CPU. Multi-GPU padded
 jobs keep disjoint nonce ranges even when cards use different kernel enumerations.
 Packages include Linux, native Windows NVIDIA/AMD, HiveOS, mmpOS, SMOS and both
 Docker variants. All kernels remain readable, without encryption or obfuscation.
-The miner never changes power limits, clocks or fan settings.
+The miner changes power limits, clocks or fan settings only when you give a tuning option (2.1.4).
 
 ### 2.0.6 — per-card Blake2b improvements (2026-11-19)
 
 New exact-integer hash profiles move invariant work out of the nonce loop and tune
 launch sizes for the tested cards. All twelve Blake2b rounds are retained.
 Selection is automatic; other cards and layouts retain their existing kernels,
-including the fast Blackwell path. The miner does not change clocks or power settings.
+including the fast Blackwell path. That release changed no clocks or power settings.
 
 Matched Linux A/B/B/A comparisons against the published **2.0.5** miner, using
 369-byte jobs and each board's full firmware power allowance:
@@ -475,12 +512,12 @@ does not compile or tune the unused OpenCL VRF programs.
 The A100/H100 profiles and NVIDIA ladder-kernel measurements in the historical
 VRF tables apply to that older work, not current Blake2b rates. See `PLATFORMS.md`
 for measured configurations. The distribution includes native SM90 code for H100.
-The miner does not change power limits or clocks.
+The miner does not change power limits or clocks unless you give one of the [tuning options](USAGE.md#6c-gpu-tuning-optional).
 
 ### Memory clock advisory (hash work)
 
 The txid-blake2b hash search uses little global-memory traffic. When a card runs at its power limit, a lower
-memory clock leaves more of that budget to the core. This is optional and set by you, not the miner
+memory clock leaves more of that budget to the core. This is optional; since 2.1.4 the miner can set it for you with `--mem-clock 810`, or you set it yourself
 (Linux, as root; `nvidia-smi -rmc` undoes it):
 
 ```

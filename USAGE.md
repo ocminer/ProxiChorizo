@@ -267,6 +267,40 @@ compilation so the unused default variant is not compiled first. Delete the cach
 to remeasure, or use `--autotune` for a full sweep; it cannot be combined with
 `--no-autotune`. The startup line reports the chosen kernel and launch shape.
 
+## 6c. GPU tuning (optional)
+
+Since 2.1.4 the miner can set a power limit, clocks and the fan for you. Nothing is changed unless you
+give one of these options:
+
+```
+--plimit W           power limit in watts, within the range the card reports
+--lock-cclock MHz    lock the core clock
+--core-offset MHz    shift the core clock curve (positive: the same clock at a lower voltage point)
+--mem-clock MHz      lock the memory clock (for example 810 on a card held down by its power limit)
+--mem-offset MHz     shift the memory clock
+--fan PCT            fixed fan speed in percent
+```
+
+* Each option takes one value for every GPU or a comma list in the order of the selected GPUs; the last
+  value repeats (`-d 0,1,2 --plimit 450,300` sets 450 W on the first GPU and 300 W on the others).
+* The settings need root on Linux (`sudo ./proxichorizo ...`) or an administrator console on Windows.
+  Without those rights, on a card or driver that lacks a control, or with a value outside the range the
+  card reports, the miner prints one line such as `GPU #0: power limit 450 W not applied: Insufficient
+  Permissions (needs root)` and mines as before. A tuning option never stops the miner.
+* What was changed is put back when the miner exits or is interrupted. After a crash or power loss the
+  driver's own defaults return at the next reboot; `nvidia-smi -rgc`, `-rmc` and `-pl` reset them by hand.
+* Every share is checked on the CPU before it is sent. With a core offset in force, three results that
+  fail this check take the offset back on every GPU and mining continues on the card's own curve.
+* NVIDIA: all six options, through the driver's management library. A voltage in millivolts cannot be
+  set or read there; `--core-offset` is the control that lowers the voltage for a given clock.
+* AMD (Linux): `--plimit`, and `--fan` where the kernel driver offers manual fan control. Clock and
+  voltage controls are not part of this version.
+* `--hash-bench` applies the same options, so a setting can be measured before mining with it:
+  `sudo ./proxichorizo -d 0 --hash-bench 60 --hash-prefix-len 504 --hash-zero-tail --plimit 300 --core-offset 200`.
+
+Clock offsets are at your own risk: the stable range differs from card to card, and an offset that is
+too high can crash the driver. Raise it in small steps and watch the `invalid` count in the statistics.
+
 ## 7. Troubleshooting
 
 - `cannot fetch the job: HTTP 401` — wrong token. `HTTP 409` — the pool moved on to the

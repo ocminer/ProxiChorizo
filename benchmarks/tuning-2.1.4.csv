@@ -1,0 +1,17 @@
+GPU,job,seconds,setting,GH_s,watts,core_MHz,note
+RTX 5080,504 padded,45,default,12.093,400,2812,idle card
+RTX 5080,504 padded,45,--core-offset 50,12.223,400,2842,
+RTX 5080,504 padded,45,--core-offset 100,12.377,400,2880,
+RTX 5080,504 padded,45,--core-offset 150,12.567,400,2925,
+RTX 5080,504 padded,45,--core-offset 200,12.585,400,2925,
+RTX 5080,504 padded,45,--core-offset 250,12.586,400,2925,
+RTX 5080,504 padded,45,--core-offset 300,12.585,400,2925,
+RTX 5080,504 padded,45,--plimit 300,11.066,300,2632,
+RTX 5080,504 padded,45,--plimit 300 --core-offset 100,11.333,300,2692,
+RTX 5080,504 padded,45,--plimit 300 --core-offset 200,11.632,300,2767,
+RTX 5080,504 padded,45,--plimit 300 --core-offset 300,11.939,300,2842,
+RTX 5080,504 padded,45,default again,12.062,400,2805,
+RTX 5080,369 loopback pool k=29,100,default,10.754,400,,1991 and 1995 shares accepted by the recomputing pool; 0 invalid
+RTX 5080,369 loopback pool k=29,100,--core-offset 300,11.183,400,,2078 and 2010 shares accepted by the recomputing pool; 0 invalid
+RTX 5090,live pool,45,--plimit 480 --fan 65,21.057,480,,76 accepted 0 rejected; settings restored after the interrupt
+RX 7900 XTX,504 padded,25,--plimit 280,7.377,271,2454,power cap restored at exit

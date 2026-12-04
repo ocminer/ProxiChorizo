@@ -20,6 +20,9 @@
 #include <thread>
 #include <vector>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN   // keep winsock.h out: the miner includes winsock2.h itself
+#endif
 #include <windows.h>
 #else
 #include <dirent.h>

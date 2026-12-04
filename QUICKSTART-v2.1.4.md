@@ -55,7 +55,15 @@ Add `-b 4068` (same option as ccminer; off unless given) and query `summary`, `t
 for example `echo summary | nc 127.0.0.1 4068`. The JSON statistics stay on the same port.
 
 Long jobs are negotiated automatically; ordinary jobs remain supported. No clock,
-fan or power setting is changed by the miner.
+fan or power setting is changed by the miner unless you ask for it.
+
+## Optional GPU tuning
+
+Run the miner as root and add, for example, `--plimit 300 --core-offset 200 --fan 70`. The options are
+`--plimit W`, `--lock-cclock MHz`, `--core-offset MHz`, `--mem-clock MHz`, `--mem-offset MHz` and
+`--fan PCT`; each takes one value for all GPUs or a comma list in GPU order. Without root the miner
+skips the setting, says so and mines as before. The previous settings return when the miner exits.
+Clock offsets are at your own risk.
 
 [Pool setup](https://proxi.suprnova.cc/StartMining.html) ·
 [Current full usage guide](https://github.com/ocminer/ProxiChorizo/blob/main/USAGE.md) ·

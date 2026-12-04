@@ -2,7 +2,6 @@
 // reuse in commercial or closed-source miners needs written permission. See LICENSE.
 #include <cuda_runtime.h>
 #include <functional>
-#include "px_tune.h"            // optional GPU tuning (power limit, clocks, fan)
 #include "txid_blackwell.h"   // txid-blake2b: CPU reference, native kernels and checked per-card selection
 #include <stdint.h>
 #include <stdio.h>
@@ -66,6 +65,7 @@ static void sock_timeout_ms(sock_t s, int ms) { struct timeval tv = { ms / 1000,
 #endif
 
 #define CUDA_CHECK(x) do { cudaError_t e = (x); if (e != cudaSuccess) { fprintf(stderr, "CUDA error %s at %s:%d\n", cudaGetErrorString(e), __FILE__, __LINE__); exit(2);} } while (0)
+#include "px_tune.h"            // optional GPU tuning (power limit, clocks, fan); after the socket headers
 
 // ----------------------------------------------------------------------------
 // field element, radix 2^51
