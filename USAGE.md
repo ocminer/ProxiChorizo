@@ -226,7 +226,7 @@ can read ProxiChorizo. `-b` takes the same values as in ccminer: `-b 4068`, `-b 
 ```
 ./proxichorizo ... -b 4068
 echo summary | nc 127.0.0.1 4068
-NAME=ProxiChorizo;VER=2.1.3;API=1.9;ALGO=txid-blake2b;GPUS=1;KHS=21937500.00;SOLV=0;ACC=42;REJ=0;ACCMN=1.234;DIFF=38.000000;NETKHS=0;POOLS=1;WAIT=0;UPTIME=2042;TS=1795960000|
+NAME=ProxiChorizo;VER=2.1.4;API=1.9;ALGO=txid-blake2b;GPUS=1;KHS=21937500.00;SOLV=0;ACC=42;REJ=0;ACCMN=1.234;DIFF=38.000000;NETKHS=0;POOLS=1;WAIT=0;UPTIME=2042;TS=1795960000|
 ```
 
 | Command | Answer |
@@ -250,8 +250,11 @@ work is pure integer ALU; memory, PCIe link width and risers do not matter.
 
 ## 6b. Kernel choice per card
 
-Current Blake2b work uses its own per-card kernel comparison and mandatory
-correctness checks. These brief checks remain enabled with `--no-autotune`.
+Current Blake2b work enables its kernels per GPU architecture, not per product name: every card
+of an architecture gets the same candidates, times them at the first job of each layout and keeps
+a kernel only where it is not slower on that card. Every candidate is checked against the CPU
+first. The start-up lines name the choice and the measured times. These brief checks remain
+enabled with `--no-autotune`.
 Keyless OpenCL pool mining skips legacy VRF compilation and tuning entirely.
 
 For legacy VRF work, measured generations start with their platform profile.
