@@ -5,7 +5,7 @@ set -e
 NVCC=${1:-nvcc}; T=$(mktemp -d)
 $NVCC -O3 -std=c++17 -arch=sm_120 -cubin -o $T/base.cubin txid_bw_sched.cu
 python3 tools/sass/maxthr.py $T/base.cubin px_bw_sched 1024 $T/wide.cubin
-python3 tools/sass/sched2.py $T/wide.cubin px_bw_sched $T/sched.cubin --arch 120 --extra 24 --pipe-alt --strict --latadd 1 --nogap --window 256 --wait 8
+python3 tools/sass/sched2.py $T/wide.cubin px_bw_sched $T/sched.cubin --arch 120 --extra 24 --pipe-alt --strict --latadd 1 --nogap --window 256 --wait 8 --unfuse
 python3 - $T/sched.cubin > txid_bw_sched_sm120.inc <<'PY'
 import sys
 d = open(sys.argv[1], 'rb').read()

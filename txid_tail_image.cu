@@ -1,17 +1,19 @@
 // ProxiChorizo - Copyright (c) 2026 suprnova.cc. ProxiChorizo License 1.0; see LICENSE.
-// The padded-job (zero-tail) kernel for Ampere and Ada as a stand-alone device object: a 32-bit counter over the
-// low nonce word, round 0 taken from the per-launch precomputation (as on Blackwell), 512-thread blocks.
-// tools/sass/make-tail-images.sh compiles it per architecture, rewrites the issue fields of the loop and writes
-// txid_tail_image_sm80/86/89.inc, which txid_zero_tail.cuh embeds. Every start checks it against the CPU.
+// The padded-job (zero-tail) kernel for Ampere and Ada as a stand-alone device object: one hash per thread (the launch
+// grid covers the batch), round 0 taken from the per-launch precomputation (as on Blackwell), 256-thread blocks.
+// tools/sass/make-tail-images.sh compiles it per architecture and re-schedules it after compilation: the compiler's
+// three-input XORs become two-input ones again (three register reads from the two register banks are slow), operands
+// sit in different register banks, eight more registers. The results are txid_tail_image_sm80/86/89.inc, which
+// txid_zero_tail.cuh embeds. Every start checks the kernel against the CPU.
 // The nonce is nbase + counter as in zero_tail_kernel; its low word enters the message byte-swapped.
 #include <cuda_runtime.h>
 #include "txid_blake2b.h"
 using namespace txid;
-extern "C" __global__ void __launch_bounds__(512, 2) px_tail_native(const ParamsCore p, uint32_t low, uint64_t fixed,
-        uint32_t full, uint32_t tail, HitRec *hits, unsigned *nhit) {
-    const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x, stride = gridDim.x * blockDim.x;
-    uint32_t n = low + gid, limit = full + (gid < tail);
-    for (uint32_t i = 0; i < limit; ++i, n += stride) {
+extern "C" __global__ void __launch_bounds__(256, 4) px_tail_native(const ParamsCore p, uint32_t low, uint64_t fixed,
+        uint32_t count, HitRec *hits, unsigned *nhit) {
+    const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (gid < count) {
+        const uint32_t n = low + gid;
         const uint64_t xh = (uint64_t)__byte_perm(n, 0, 0x0123) << 32;
         uint64_t v[16], m[16];
 #pragma unroll

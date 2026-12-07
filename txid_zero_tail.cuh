@@ -12,7 +12,7 @@
 #endif
 namespace txid {
 // The padded-job kernel for Ampere and Ada as ready device objects (txid_tail_image.cu, tools/sass/make-tail-images.sh):
-// 32-bit counter, round 0 from a per-launch precomputation, 512-thread blocks, issue fields rewritten after
+// one hash per thread, round 0 from a per-launch precomputation, 256-thread blocks, re-scheduled after
 // compilation. Loaded with the driver API into the runtime's context, checked against the CPU at start-up like the
 // other launch sizes and used only where the card's own timing prefers it (zero_tail_blocks == 1024 marks it).
 static const unsigned char tail_image_sm80[] = {
@@ -68,13 +68,14 @@ static inline bool tail_image_launch(void *fn, unsigned grid, unsigned block, cu
         const int a = j, b = 4 + (j + 1) % 4, cc = 8 + (j + 2) % 4, d = 12 + (j + 3) % 4;
         g1(q.vhd[a], q.vhd[b], q.vhd[cc], q.vhd[d], q.m[8+2*j]); gf(q.vr[a], q.vr[b], q.vr[cc], q.vr[d], q.m[8+2*j], q.m[9+2*j]);
     }
-    const uint64_t threads = (uint64_t)grid * block;
-    unsigned blocks = (unsigned)((threads + 511) / 512);
-    const uint64_t stride = (uint64_t)blocks * 512;
-    uint32_t full = (uint32_t)(count / stride), tail = (uint32_t)(count % stride), low = (uint32_t)first;
+    (void)grid; (void)block;
+    // one hash per thread: the grid covers the batch
+    const unsigned blocks = (unsigned)((count + 255) / 256);
+    uint32_t n32 = (uint32_t)count, low = (uint32_t)first;
+    if (count == (1ULL << 32)) return false;
     uint64_t fixed = first & 0xffffffff00000000ULL;
-    void *args[] = {&q, &low, &fixed, &full, &tail, &hits, &nhit};
-    return image_api().launch(fn, blocks, 1, 1, 512, 1, 1, 0, (void *)stream, args, nullptr) == 0;
+    void *args[] = {&q, &low, &fixed, &n32, &hits, &nhit};
+    return image_api().launch(fn, blocks, 1, 1, 256, 1, 1, 0, (void *)stream, args, nullptr) == 0;
 }
 // Set once during per-device calibration, before that device starts mining.
 // Zero means the original 256-thread launch, including on unmeasured devices.

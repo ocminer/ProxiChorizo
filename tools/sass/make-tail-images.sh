@@ -5,8 +5,8 @@ set -e
 NVCC=${1:-nvcc}; T=$(mktemp -d)
 for a in 80 86 89; do
   $NVCC -O3 -std=c++17 -arch=sm_$a -DTXID_ROT_DP=1 -cubin -o $T/base$a.cubin txid_tail_image.cu
-  # the compiler's order, yield only where the stall is one cycle
-  python3 tools/sass/sched.py write $T/base$a.cubin px_tail_native $T/img$a.cubin --identity --keep-reuse --yield auto0
+  # two-input XORs again, operands in different register banks, integer-pipe instructions first, eight more registers
+  python3 tools/sass/sched2.py $T/base$a.cubin px_tail_native $T/img$a.cubin --arch 86 --extra 8 --strict --window 256 --unfuse --prio alu
   python3 - $T/img$a.cubin > txid_tail_image_sm$a.inc <<'PY'
 import sys
 d = open(sys.argv[1], 'rb').read()

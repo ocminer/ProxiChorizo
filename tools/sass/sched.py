@@ -52,7 +52,8 @@ def setctl(hi, stall, yld, clear_reuse=True):
     return hi
 def region(ins):
     back = [(int(re.search(r'0x([0-9a-f]+)', a).group(1), 16), int(ad, 16)) for ad, op, a, lo, hi in ins if op.endswith('BRA') and re.search(r'0x([0-9a-f]+)', a) and int(re.search(r'0x([0-9a-f]+)', a).group(1), 16) < int(ad, 16)]
-    s, e = max(back, key=lambda l: l[1] - l[0]); idx = [i for i, x in enumerate(ins) if s <= int(x[0], 16) <= e]
+    s, e = max(back, key=lambda l: l[1] - l[0]) if back else (int(ins[0][0], 16), int(ins[-1][0], 16))   # no loop: the whole function
+    idx = [i for i, x in enumerate(ins) if s <= int(x[0], 16) <= e]
     best = (0, 0); cur = None
     for i in idx + [None]:
         ok = i is not None and ins[i][1].split('.')[0] in SAFE and ctl(int(ins[i][4], 16))[2] == 7 and ctl(int(ins[i][4], 16))[3] == 7 and ctl(int(ins[i][4], 16))[4] == 0 and 'IADD.64' not in ins[i][1] and not ins[i][2].strip().startswith(('P', 'UP'))
