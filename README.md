@@ -16,9 +16,26 @@ own `proxi node mine` controller also supports keyless Blake2b work. Earlier VRF
 work remains available for legacy jobs. All kernels remain readable; the miner
 does not change clocks, power allowances or fans unless you give one of the [tuning options](USAGE.md#6c-gpu-tuning-optional).
 
-Setup: [current quick start](QUICKSTART-v2.1.4.md) · [usage](USAGE.md) · [HiveOS](hiveos/README.md) ·
+Setup: [current quick start](QUICKSTART-v2.1.5.md) · [usage](USAGE.md) · [HiveOS](hiveos/README.md) ·
 [Docker](docker/README.md) · [mmpOS / SMOS](mmpos/README.md) ·
 [ready-to-edit examples](examples/README.md).
+
+### 2.1.5 — faster on the RTX 30, 40 and 50 series
+
+Same hardware, same power, no new options. Published 2.1.4 package against 2.1.5, `--hash-bench`, Linux:
+
+| Card | Job | 2.1.4 | 2.1.5 | Gain |
+|---|---|---:|---:|---:|
+| RTX 5080 | padded pool job (504-byte) | 12.09 GH/s | 13.74 GH/s | +13.6 % |
+| RTX 4070 Ti SUPER | padded pool job (504-byte) | 7.38 GH/s | 8.95 GH/s | +21.3 % |
+| RTX 3070 | padded pool job (504-byte) | 3.52 GH/s | 4.31 GH/s | +22.4 % |
+| RTX 4070 Ti SUPER | ordinary job (369-byte) | 6.82 GH/s | 7.80 GH/s | +14.4 % |
+| RTX 3070 | ordinary job (369-byte) | 3.24 GH/s | 3.77 GH/s | +16.4 % |
+
+The RTX 30 and 40 series compute their byte rotations on the multiply pipe, and all three series get a
+kernel for the padded pool job that is re-scheduled instruction by instruction after compilation. Each
+card checks the new kernel against the CPU at start-up, times it and keeps it only where it is faster.
+All twelve rounds and the CPU check of every share remain. [Release notes](RELEASE-v2.1.5.md).
 
 ### 2.1.4 — tuning options, and the fast kernels on every card of an architecture
 
@@ -459,9 +476,9 @@ distribution); the Windows archive brings its own. The pool's certificate is che
   PROX address, password empty for Blake2b. Worker name = the rig name. Existing tokens also work.
 * **MMPOS / SMOS:** the same tarball, launchers `mmpos-run.sh` / `smos-run.sh`; pool URL as
   above, user = PROX address (or existing token), password empty for Blake2b (see [USAGE.md](USAGE.md)).
-* **Docker (NVIDIA):** `ocminersupr/proxichorizo:2.1.4` with `TOKEN=YOUR_PROX_ADDRESS`
+* **Docker (NVIDIA):** `ocminersupr/proxichorizo:2.1.5` with `TOKEN=YOUR_PROX_ADDRESS`
   and optionally `POOL_URL` (default `stratum+tcp://proxi.suprnova.cc:3355`); see `docker/README.md`.
-* **Docker (AMD):** `ocminersupr/proxichorizo:2.1.4-amd` (also `:amd`), the OpenCL miner with AMD's
+* **Docker (AMD):** `ocminersupr/proxichorizo:2.1.5-amd` (also `:amd`), the OpenCL miner with AMD's
   ROCm OpenCL runtime inside; the host needs only the amdgpu driver (`--device /dev/kfd --device /dev/dri`).
 
 ### Is it working?

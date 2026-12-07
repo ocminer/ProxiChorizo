@@ -143,6 +143,9 @@ template <int R> TXQ uint64_t rotr(uint64_t x) {
         a = __byte_perm(lo, hi, sel); b = __byte_perm(hi, lo, sel);
         return ((uint64_t)b << 32) | a;
     }
+#ifdef TXID_ROT63_PLAIN   // let the compiler pick the shift form for the rotate by 63 (it takes the left funnel shift)
+    if (R == 63) return (x >> 63) | (x << 1);
+#endif
     if (R < 32) {
         asm("shf.r.wrap.b32 %0, %1, %2, %3;" : "=r"(a) : "r"(lo), "r"(hi), "n"(R & 31));
         asm("shf.r.wrap.b32 %0, %1, %2, %3;" : "=r"(b) : "r"(hi), "r"(lo), "n"(R & 31));

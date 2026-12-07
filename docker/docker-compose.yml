@@ -1,6 +1,6 @@
 services:
   miner:
-    image: ocminersupr/proxichorizo:2.1.4
+    image: ocminersupr/proxichorizo:2.1.5
     restart: unless-stopped
     deploy:
       resources:

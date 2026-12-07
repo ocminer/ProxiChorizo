@@ -7,6 +7,7 @@
 // txid_zero_tail.cuh embeds. Every start checks the kernel against the CPU.
 // The nonce is nbase + counter as in zero_tail_kernel; its low word enters the message byte-swapped.
 #include <cuda_runtime.h>
+#define TXID_ROT63_PLAIN 1
 #include "txid_blake2b.h"
 using namespace txid;
 extern "C" __global__ void __launch_bounds__(256, 4) px_tail_native(const ParamsCore p, uint32_t low, uint64_t fixed,

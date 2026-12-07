@@ -226,7 +226,7 @@ can read ProxiChorizo. `-b` takes the same values as in ccminer: `-b 4068`, `-b 
 ```
 ./proxichorizo ... -b 4068
 echo summary | nc 127.0.0.1 4068
-NAME=ProxiChorizo;VER=2.1.4;API=1.9;ALGO=txid-blake2b;GPUS=1;KHS=21937500.00;SOLV=0;ACC=42;REJ=0;ACCMN=1.234;DIFF=38.000000;NETKHS=0;POOLS=1;WAIT=0;UPTIME=2042;TS=1795960000|
+NAME=ProxiChorizo;VER=2.1.5;API=1.9;ALGO=txid-blake2b;GPUS=1;KHS=21937500.00;SOLV=0;ACC=42;REJ=0;ACCMN=1.234;DIFF=38.000000;NETKHS=0;POOLS=1;WAIT=0;UPTIME=2042;TS=1795960000|
 ```
 
 | Command | Answer |
