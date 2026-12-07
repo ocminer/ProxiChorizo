@@ -2,7 +2,80 @@
 #pragma once
 #include "txid_cuda.cuh"
 #include "txid_zero_tail.h"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 namespace txid {
+// The padded-job kernel for Ampere and Ada as ready device objects (txid_tail_image.cu, tools/sass/make-tail-images.sh):
+// 32-bit counter, round 0 from a per-launch precomputation, 512-thread blocks, issue fields rewritten after
+// compilation. Loaded with the driver API into the runtime's context, checked against the CPU at start-up like the
+// other launch sizes and used only where the card's own timing prefers it (zero_tail_blocks == 1024 marks it).
+static const unsigned char tail_image_sm80[] = {
+#include "txid_tail_image_sm80.inc"
+};
+static const unsigned char tail_image_sm86[] = {
+#include "txid_tail_image_sm86.inc"
+};
+static const unsigned char tail_image_sm89[] = {
+#include "txid_tail_image_sm89.inc"
+};
+struct ImageApi {
+    int (*load)(void **, const void *) = nullptr;
+    int (*function)(void **, void *, const char *) = nullptr;
+    int (*launch)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **) = nullptr;
+    ImageApi() {
+#ifdef _WIN32
+        HMODULE h = LoadLibraryA("nvcuda.dll");
+        auto sym = [&](const char *n) { return h ? (void *)GetProcAddress(h, n) : nullptr; };
+#else
+        void *h = dlopen("libcuda.so.1", RTLD_NOW);
+        auto sym = [&](const char *n) { return h ? dlsym(h, n) : nullptr; };
+#endif
+        load = (int (*)(void **, const void *))sym("cuModuleLoadData");
+        function = (int (*)(void **, void *, const char *))sym("cuModuleGetFunction");
+        launch = (int (*)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **))sym("cuLaunchKernel");
+    }
+    bool ok() const { return load && function && launch; }
+};
+static inline ImageApi &image_api() { static ImageApi api; return api; }
+inline void *zero_tail_image[128] = {};   // per device, set by that device's start-up check
+static inline void *tail_image_load(const cudaDeviceProp &prop) {
+    if (const char *e = getenv("PX_TXID_TAIL_IMAGE")) if (!strcmp(e, "0")) return nullptr;
+    const unsigned char *image = prop.major == 8 && prop.minor == 0 ? tail_image_sm80 : prop.major == 8 && prop.minor == 6 ? tail_image_sm86 :
+                                 prop.major == 8 && prop.minor == 9 ? tail_image_sm89 : nullptr;
+    ImageApi &api = image_api();
+    if (!image || !api.ok()) return nullptr;
+    void *module = nullptr, *fn = nullptr;
+    if (api.load(&module, image) != 0 || api.function(&fn, module, "px_tail_native") != 0) return nullptr;
+    return fn;
+}
+// false: not launched (the batch crosses a 2^32 boundary of the low nonce word, or the driver refused)
+static inline bool tail_image_launch(void *fn, unsigned grid, unsigned block, cudaStream_t stream, const Params &p,
+        uint64_t first, uint64_t count, HitRec *hits, unsigned *nhit) {
+    if (!fn || !count || (first & 0xffffffffULL) + count > (1ULL << 32)) return false;
+    ParamsCore q = static_cast<const ParamsCore &>(p);
+    // the nonce enters word 15 byte-swapped: its high word is the fixed low half of the message word
+    q.m[15] = bswap64h(first >> 32) >> 32;
+    uint64_t c[16]; memcpy(c, q.vi, sizeof c); memcpy(q.vhc, c, sizeof c);
+    for (int j = 0; j < 4; j++) { g1(q.vhc[j], q.vhc[4+j], q.vhc[8+j], q.vhc[12+j], q.m[2*j]); gf(c[j], c[4+j], c[8+j], c[12+j], q.m[2*j], q.m[2*j+1]); }
+    memcpy(q.vc, c, sizeof c); memcpy(q.vhd, c, sizeof c); memcpy(q.vr, c, sizeof c);
+    for (int j = 0; j < 4; j++) {
+        const int a = j, b = 4 + (j + 1) % 4, cc = 8 + (j + 2) % 4, d = 12 + (j + 3) % 4;
+        g1(q.vhd[a], q.vhd[b], q.vhd[cc], q.vhd[d], q.m[8+2*j]); gf(q.vr[a], q.vr[b], q.vr[cc], q.vr[d], q.m[8+2*j], q.m[9+2*j]);
+    }
+    const uint64_t threads = (uint64_t)grid * block;
+    unsigned blocks = (unsigned)((threads + 511) / 512);
+    const uint64_t stride = (uint64_t)blocks * 512;
+    uint32_t full = (uint32_t)(count / stride), tail = (uint32_t)(count % stride), low = (uint32_t)first;
+    uint64_t fixed = first & 0xffffffff00000000ULL;
+    void *args[] = {&q, &low, &fixed, &full, &tail, &hits, &nhit};
+    return image_api().launch(fn, blocks, 1, 1, 512, 1, 1, 0, (void *)stream, args, nullptr) == 0;
+}
 // Set once during per-device calibration, before that device starts mining.
 // Zero means the original 256-thread launch, including on unmeasured devices.
 inline unsigned zero_tail_blocks[128] = {};
@@ -25,7 +98,11 @@ static inline void launch_zero_tail(unsigned grid, unsigned block, cudaStream_t 
     // The 512-thread launch is compared with the 256-thread one and with the previous choice on
     // each card (BlackwellChoice::select); a card keeps whichever it measures fastest.
     int device=-1;cudaGetDevice(&device);
-    const unsigned selected_block=forced_block?forced_block:device>=0&&device<128?zero_tail_blocks[device]:256;
+    unsigned selected_block=forced_block?forced_block:device>=0&&device<128?zero_tail_blocks[device]:256;
+    if(selected_block==1024) {
+        if(device>=0&&device<128&&tail_image_launch(zero_tail_image[device],grid,block,stream,p,first,count,hits,nhit))return;
+        selected_block=256;   // a batch across the 2^32 boundary runs on the loop kernel
+    }
     if(selected_block==512) {
         const uint64_t threads=(uint64_t)grid*block;
         grid=(unsigned)((threads+511)/512);
@@ -58,6 +135,14 @@ static inline int cuda_zero_tail_selfcheck(std::string &why) {
     int device=-1;cudaDeviceProp prop{};cudaGetDevice(&device);cudaGetDeviceProperties(&prop,device);
     // The 512-thread launch may be chosen on every card that runs this kernel.
     if(!rc&&!(prop.major==12&&prop.minor==0)){search.chosen_block=512;std::string wide;rc=zero_tail_selfcheck(std::ref(search),wide);why+="; 512-thread "+wide;}
+    if(!rc&&device>=0&&device<128) {
+        zero_tail_image[device]=tail_image_load(prop);
+        if(zero_tail_image[device]) {
+            search.chosen_block=1024;std::string image;
+            if(zero_tail_selfcheck(std::ref(search),image)){zero_tail_image[device]=nullptr;why+="; image kernel not used ("+image+")";}
+            else why+="; image kernel "+image;
+        }
+    }
     return rc;
 }
 } // namespace txid

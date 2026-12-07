@@ -206,7 +206,7 @@ struct BlackwellChoice {
                     err = cudaMemset(nhit, 0, sizeof(unsigned));
                     if (err == cudaSuccess) err = cudaEventRecord(begin);
                     if (err != cudaSuccess) break;
-                    if (mode == 6 || mode == 7) launch_zero_tail(grid, TXID_TPB, 0, p, first, count, iters, hits, nhit,mode==7?512:256);
+                    if (mode == 6 || mode == 7 || mode == 9) launch_zero_tail(grid, TXID_TPB, 0, p, first, count, iters, hits, nhit,mode==7?512:mode==9?1024:256);
                     else if (mode) launch_aligned(grid, TXID_TPB, 0, p, plen, first, count, hits, nhit, cache);
                     else launch(grid, TXID_TPB, 0, p, first, count, iters, hits, nhit);
                     err = cudaGetLastError();
@@ -221,13 +221,15 @@ struct BlackwellChoice {
                 if (phase && samples) ms = total / samples;
             }
         };
-        float a = 0, b = 0, wide = 0;
+        float a = 0, b = 0, wide = 0, image = 0;
+        const bool have_image = wide_zero && device >= 0 && device < 128 && zero_tail_image[device];
         auto best = [](float &slot, float ms) { if (ms > 0 && (!(slot > 0) || ms < slot)) slot = ms; };
-        const std::vector<int> order=wide_zero?std::vector<int>{baseline,6,7}:std::vector<int>{baseline,6};
+        std::vector<int> order=wide_zero?std::vector<int>{baseline,6,7}:std::vector<int>{baseline,6};
+        if (have_image) order.push_back(9);
         for (int pass = 0; pass < 3; ++pass) for (size_t i = 0; i < order.size(); ++i) {
             const int mode = order[pass == 1 ? order.size() - 1 - i : i];
             float ms = 0; sample(mode, ms);
-            if (mode == 6) best(b, ms); else if (mode == 7) best(wide, ms); else best(a, ms);
+            if (mode == 6) best(b, ms); else if (mode == 7) best(wide, ms); else if (mode == 9) best(image, ms); else best(a, ms);
         }
         if (begin) cudaEventDestroy(begin);
         if (end) cudaEventDestroy(end);
@@ -236,10 +238,14 @@ struct BlackwellChoice {
         if(wide_zero&&wide>0&&wide<(zero_choice==6?b:a)*.98f&&device>=0&&device<128) {
             zero_tail_blocks[device]=512;zero_choice=6;
         }
+        if (have_image && image > 0) {
+            const float current = zero_choice == 6 ? (zero_tail_blocks[device] == 512 ? wide : b) : a;
+            if (image < current * .99f) { zero_tail_blocks[device] = 1024; zero_choice = 6; }
+        }
         fprintf(stderr, "GPU %d: aligned-tail job selects %s (existing %.3f ms, zero-tail %.3f ms)\n",
                 device, zero_choice == 6 ? "zero-tail" : "existing kernel", a, b);
-        if(wide_zero)fprintf(stderr,"GPU %d: zero-tail launch %u threads (512-thread %.3f ms)\n",device,
-            device>=0&&device<128&&zero_tail_blocks[device]==512?512u:256u,wide);
+        if(wide_zero)fprintf(stderr,"GPU %d: zero-tail launch %s (512-thread %.3f ms, image kernel %.3f ms)\n",device,
+            device>=0&&device<128&&zero_tail_blocks[device]==1024?"image kernel":device>=0&&device<128&&zero_tail_blocks[device]==512?"512 threads":"256 threads",wide,image);
         return zero_choice;
     }
 
