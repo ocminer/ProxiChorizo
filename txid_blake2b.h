@@ -120,6 +120,17 @@ template <int R> TXQ uint64_t rotr(uint64_t x) {
         // result low word = (x0 >> (32-s')) | (x1 << s') = uhi; result high word = r1
         return ((uint64_t)r1 << 32) | uhi;
     }
+#ifndef TXID_ROT_DP
+// Byte rotations (16, 24) without the integer shifter: the bytes that stay in a half come from an integer dot
+// product with a one-hot selector, accumulated onto the other half shifted left; the two parts never overlap, so
+// the sum is the OR. Four instructions per rotation instead of two, none of them on the integer path that the
+// XORs and carry adds fill. Measured on Ampere: RTX 3070 (sm_86) 3.52 -> 4.09 GH/s, CMP 170HX (sm_80) 3.89 -> 4.45
+// GH/s on the padded job, +15..22 % on the other layouts. Measured slower on Blackwell (RTX 5080). Architectures
+// that were not measured keep the byte permute.
+#define TXID_ROT_DP (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860)
+#endif
+    if (TXID_ROT_DP && R == 24) return ((uint64_t)__dp4a(hi, 0x01000000u, lo << 8) << 32) | __dp4a(lo, 0x01000000u, hi << 8);
+    if (TXID_ROT_DP && R == 16) return ((uint64_t)__dp2a_lo(hi, 0x0100u, lo << 16) << 32) | __dp2a_lo(lo, 0x0100u, hi << 16);
 #ifndef TXID_ROT_PRMT
 #define TXID_ROT_PRMT 1
 #endif
