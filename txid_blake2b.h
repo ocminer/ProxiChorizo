@@ -106,6 +106,7 @@ template <int R> TXQ uint64_t rotr(uint64_t x) {
         asm("add.cc.u32 %0, %2, %2;\n\taddc.cc.u32 %1, %3, %3;\n\taddc.u32 %0, %0, 0;" : "=&r"(l), "=&r"(h) : "r"(lo), "r"(hi));
         return ((uint64_t)h << 32) | l;
     }
+#if TXID_ROT_IMAD & 7   // compiled only when selected: newer nvcc versions reject its constant expression otherwise
     if ((R == 24 && (TXID_ROT_IMAD & 1)) || (R == 16 && (TXID_ROT_IMAD & 2)) || (R == 63 && (TXID_ROT_IMAD & 4))) {
         // rotr(x, R) == rotl(x, s), s = 64 - R; per 32-bit half: lo*2^s and hi*2^s (s mod 32) as 64-bit products.
         // R < 32: result.lo = (lo >> R) | (hi << (32-R)), result.hi = (hi >> R) | (lo << (32-R)).
@@ -120,6 +121,7 @@ template <int R> TXQ uint64_t rotr(uint64_t x) {
         // result low word = (x0 >> (32-s')) | (x1 << s') = uhi; result high word = r1
         return ((uint64_t)r1 << 32) | uhi;
     }
+#endif
 #ifndef TXID_ROT_DP
 // Byte rotations (16, 24) without the integer shifter: the bytes that stay in a half come from an integer dot
 // product with a one-hot selector, accumulated onto the other half shifted left; the two parts never overlap, so

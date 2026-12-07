@@ -9,6 +9,12 @@
 #include <mutex>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 namespace txid_bw {
 using namespace txid;
@@ -46,10 +52,64 @@ template <int KEY> void dispatch(int key, unsigned grid, unsigned block, cudaStr
 } // namespace txid_bw
 
 namespace txid_bw {
+// The zero-tail kernel once more as a ready device object whose loop was re-ordered after compilation
+// (txid_bw_sched.cu, tools/sass/make-bw-sched.sh): instructions that need the heavy integer pipe alternate with the
+// ones that do not, so the adds land on the second pipe. It is loaded with the driver API into the runtime's
+// context, checked against the CPU like the other candidates and used only where the card measures it faster.
+static const unsigned char sched_image[] = {
+#include "txid_bw_sched_sm120.inc"
+};
+struct SchedApi {
+    int (*load)(void **, const void *) = nullptr;
+    int (*function)(void **, void *, const char *) = nullptr;
+    int (*launch)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **) = nullptr;
+    SchedApi() {
+#ifdef _WIN32
+        HMODULE h = LoadLibraryA("nvcuda.dll");
+        auto sym = [&](const char *n) { return h ? (void *)GetProcAddress(h, n) : nullptr; };
+#else
+        void *h = dlopen("libcuda.so.1", RTLD_NOW);
+        auto sym = [&](const char *n) { return h ? dlsym(h, n) : nullptr; };
+#endif
+        load = (int (*)(void **, const void *))sym("cuModuleLoadData");
+        function = (int (*)(void **, void *, const char *))sym("cuModuleGetFunction");
+        launch = (int (*)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **))sym("cuLaunchKernel");
+    }
+    bool ok() const { return load && function && launch; }
+};
+static SchedApi &sched_api() { static SchedApi api; return api; }
+static void *sched_function[128];   // per device; written once under that device's tuning lock
+static void *sched_load() {   // null when the driver interface or the image is not usable on this card
+    const char *e = getenv("PX_TXID_BW_SCHED");
+    if (e && !strcmp(e, "0")) return nullptr;
+    SchedApi &api = sched_api();
+    if (!api.ok()) return nullptr;
+    void *module = nullptr, *fn = nullptr;
+    if (api.load(&module, sched_image) != 0 || api.function(&fn, module, "px_bw_sched") != 0) return nullptr;
+    return fn;
+}
+static bool sched_launch(void *fn, unsigned grid, cudaStream_t stream, const ParamsCore &p, uint32_t low, uint64_t fixed,
+        uint32_t full, uint32_t tail, HitRec *hits, unsigned *nhit) {
+    constexpr unsigned block = 1024;
+    const uint64_t count = (uint64_t)grid * 512 * full + tail;   // the caller's exact nonce count
+    unsigned blocks = (grid + 1) / 2;
+    const uint64_t stride = (uint64_t)blocks * block;
+    uint32_t f = (uint32_t)(count / stride), t = (uint32_t)(count % stride);
+    ParamsCore q = p;
+    void *args[] = {&q, &low, &fixed, &f, &t, &hits, &nhit};
+    return sched_api().launch(fn, blocks, 1, 1, block, 1, 1, 0, (void *)stream, args, nullptr) == 0;
+}
 // Preserve the existing module for ordinary layouts and for cards on which
 // the zero-tail specialization is slower. Each device makes its own choice.
 static void tail_launch(int mode,unsigned grid,cudaStream_t stream,const ParamsCore &p,
         uint32_t low,uint64_t fixed,uint32_t full,uint32_t tail,HitRec *hits,unsigned *nhit,const Plan01 &plan) {
+    if (mode == 4) {
+        int dev = -1; cudaGetDevice(&dev);
+        if (dev < 0 || dev >= 128 || !sched_function[dev] || !sched_launch(sched_function[dev], grid, stream, p, low, fixed, full, tail, hits, nhit)) {
+            fprintf(stderr, "Blackwell re-scheduled kernel: launch failed\n"); std::exit(2);
+        }
+        return;
+    }
     if (mode == 3) {
         constexpr unsigned block = 768;
         const uint64_t old_stride = (uint64_t)grid * 512;
@@ -86,19 +146,25 @@ static int tail_choice(unsigned grid,const ParamsCore &input,uint64_t fixed,cons
     // Check both candidates against the CPU's complete twelve-round evaluation
     // of this already-prepared block. These attempts never count as mining.
     ParamsCore p=input;p.mask=0;
-    for(int mode:{1,2,3})for(uint32_t low:{0u,0x89abc123u,0xfffffbffu}) {
+    sched_function[dev]=sched_load();
+    for(int mode:{1,2,3,4})for(uint32_t low:{0u,0x89abc123u,0xfffffbffu}) {
+        if(mode==4&&!sched_function[dev])continue;
+        auto fail=[&](const char *what){
+            if(mode==4){fprintf(stderr,"GPU %d: Blackwell re-scheduled kernel not used (%s)\n",dev,what);sched_function[dev]=nullptr;return;}
+            fprintf(stderr,"%s\n",what);std::exit(2);
+        };
         checked(cudaMemset(nhit,0,4));tail_launch(mode,3,0,p,low,fixed,0,1025,hits,nhit,plan);
         checked(cudaGetLastError());checked(cudaDeviceSynchronize());
         unsigned got=0;checked(cudaMemcpy(&got,nhit,4,cudaMemcpyDeviceToHost));
         std::vector<HitRec> result(std::min<unsigned>(got,TXID_MAX_HITS));
-        if(got!=1025){fprintf(stderr,"Blackwell zero-tail hit-count self-check failed\n");std::exit(2);}
+        if(got!=1025){fail("Blackwell zero-tail hit-count self-check failed");continue;}
         checked(cudaMemcpy(result.data(),hits,result.size()*sizeof(HitRec),cudaMemcpyDeviceToHost));
         std::sort(result.begin(),result.end(),[](const HitRec&a,const HitRec&b){return a.n<b.n;});
         for(size_t i=0;i<result.size();++i){
             auto h=result[i];uint32_t n=(uint32_t)(bswap64h((uint32_t)h.n)>>32);
             const uint64_t expected=txid_h3<15,false>(p,p.m[15]|((uint64_t)n<<32));
             if((uint64_t)(n-low)>=1025||h.n!=(fixed|(uint64_t)(uint32_t)(bswap64h(n)>>32))||h.h3!=expected||(i&&result[i-1].n==h.n)) {
-                fprintf(stderr,"Blackwell zero-tail CPU hash/nonce self-check failed\n");std::exit(2);
+                fail("Blackwell zero-tail CPU hash/nonce self-check failed");break;
             }
         }
     }
@@ -126,9 +192,10 @@ static int tail_choice(unsigned grid,const ParamsCore &input,uint64_t fixed,cons
     // Three passes, the middle one reversed, and the best arm of each kernel: a disturbance from
     // outside (another process on the card, a clock step) only ever makes an arm slower, and no
     // kernel has two arms next to each other.
-    float times[4] = {};
-    for (int pass = 0; pass < 3; ++pass) for (int i = 0; i < 4; ++i) {
-        const int mode = pass == 1 ? 3 - i : i;
+    const int arms = sched_function[dev] ? 5 : 4;
+    float times[5] = {};
+    for (int pass = 0; pass < 3; ++pass) for (int i = 0; i < arms; ++i) {
+        const int mode = pass == 1 ? arms - 1 - i : i;
         timed_launch(mode);
         float total = 0;
         unsigned samples = 0;
@@ -139,11 +206,13 @@ static int tail_choice(unsigned grid,const ParamsCore &input,uint64_t fixed,cons
     chosen=times[2]<times[1]?2:1;
     if (times[3] < times[chosen] * .99f) chosen = 3;
     if(!(times[chosen]<times[0]*.98f))chosen=0;
+    if(arms==5&&times[4]<times[chosen]*.99f)chosen=4;
     if(force&&!strcmp(force,"1"))chosen=1;
     if(force&&!strcmp(force,"2"))chosen=2;
     if(force&&!strcmp(force,"3"))chosen=3;
-    fprintf(stderr,"GPU %d: Blackwell long-job tuning selects %s (existing %.3f ms, zero-tail LB2 %.3f ms, LB3 %.3f ms, 768-thread %.3f ms)\n",dev,
-        chosen==1?"zero-tail LB2":chosen==2?"zero-tail LB3":chosen==3?"zero-tail 768-thread":"existing kernel",times[0],times[1],times[2],times[3]);
+    if(force&&!strcmp(force,"4")&&arms==5)chosen=4;
+    fprintf(stderr,"GPU %d: Blackwell long-job tuning selects %s (existing %.3f ms, zero-tail LB2 %.3f ms, LB3 %.3f ms, 768-thread %.3f ms, re-scheduled %.3f ms)\n",dev,
+        chosen==1?"zero-tail LB2":chosen==2?"zero-tail LB3":chosen==3?"zero-tail 768-thread":chosen==4?"re-scheduled zero-tail":"existing kernel",times[0],times[1],times[2],times[3],times[4]);
     checked(cudaEventDestroy(begin));checked(cudaEventDestroy(end));checked(cudaFree(hits));checked(cudaFree(nhit));
     choices.mode[dev].store(chosen);return chosen;
 }
