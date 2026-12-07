@@ -125,9 +125,10 @@ template <int R> TXQ uint64_t rotr(uint64_t x) {
 // product with a one-hot selector, accumulated onto the other half shifted left; the two parts never overlap, so
 // the sum is the OR. Four instructions per rotation instead of two, none of them on the integer path that the
 // XORs and carry adds fill. Measured on Ampere: RTX 3070 (sm_86) 3.52 -> 4.09 GH/s, CMP 170HX (sm_80) 3.89 -> 4.45
-// GH/s on the padded job, +15..22 % on the other layouts. Measured slower on Blackwell (RTX 5080). Architectures
+// GH/s on the padded job, +15..22 % on the other layouts; Ada (RTX 4070 Ti SUPER, sm_89) +16 %. Measured slower on
+// Blackwell (RTX 5080). Architectures
 // that were not measured keep the byte permute.
-#define TXID_ROT_DP (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860)
+#define TXID_ROT_DP (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890)
 #endif
     if (TXID_ROT_DP && R == 24) return ((uint64_t)__dp4a(hi, 0x01000000u, lo << 8) << 32) | __dp4a(lo, 0x01000000u, hi << 8);
     if (TXID_ROT_DP && R == 16) return ((uint64_t)__dp2a_lo(hi, 0x0100u, lo << 16) << 32) | __dp2a_lo(lo, 0x0100u, hi << 16);
