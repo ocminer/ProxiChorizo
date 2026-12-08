@@ -26,9 +26,11 @@ Same hardware, same power, no new options. Published 2.1.4 package against 2.1.5
 
 | Card | Job | 2.1.4 | 2.1.5 | Gain |
 |---|---|---:|---:|---:|
-| RTX 5080 | padded pool job (504-byte) | 12.09 GH/s | 13.74 GH/s | +13.6 % |
-| RTX 4070 Ti SUPER | padded pool job (504-byte) | 7.38 GH/s | 8.95 GH/s | +21.3 % |
+| RTX 5090 | padded pool job (504-byte) | 22.83 GH/s | 25.63 GH/s | +12.3 % |
+| RTX 5080 | padded pool job (504-byte) | 12.09 GH/s | 13.63 GH/s | +12.7 % |
+| RTX 4070 Ti SUPER | padded pool job (504-byte) | 7.38 GH/s | 8.96 GH/s | +21.4 % |
 | RTX 3070 | padded pool job (504-byte) | 3.52 GH/s | 4.31 GH/s | +22.4 % |
+| CMP 170HX | padded pool job (504-byte) | 3.99 GH/s | 4.95 GH/s | +24.1 % |
 | RTX 4070 Ti SUPER | ordinary job (369-byte) | 6.82 GH/s | 7.80 GH/s | +14.4 % |
 | RTX 3070 | ordinary job (369-byte) | 3.24 GH/s | 3.77 GH/s | +16.4 % |
 

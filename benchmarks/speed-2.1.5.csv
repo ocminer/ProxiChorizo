@@ -1,13 +1,17 @@
 GPU,prefix_bytes,layout,seconds,binary,GH_s,note
 RTX 5080,504,padded,20,published-v2.1.4,12.093,
-RTX 5080,504,padded,20,development-2.1.5,13.744,re-scheduled zero-tail kernel selected at start-up
+RTX 5080,504,padded,20,release-package-2.1.5,13.625,re-scheduled zero-tail kernel selected at start-up; development build 13.744
 RTX 4070 Ti SUPER,504,padded,20,published-v2.1.4,7.380,
-RTX 4070 Ti SUPER,504,padded,20,development-2.1.5,8.960,second run 8.944; image kernel selected at start-up
+RTX 4070 Ti SUPER,504,padded,20,release-package-2.1.5,8.962,image kernel selected at start-up
 RTX 3070,504,padded,20,published-v2.1.4,3.521,
-RTX 3070,504,padded,20,development-2.1.5,4.317,second run 4.310; image kernel selected at start-up
+RTX 3070,504,padded,20,release-package-2.1.5,4.313,image kernel selected at start-up
 RTX 5080,369,ordinary,15,published-v2.1.4,10.864,
 RTX 5080,369,ordinary,15,development-2.1.5,10.863,unchanged
 RTX 4070 Ti SUPER,369,ordinary,15,published-v2.1.4,6.816,
 RTX 4070 Ti SUPER,369,ordinary,15,development-2.1.5,7.799,
 RTX 3070,369,ordinary,15,published-v2.1.4,3.238,
 RTX 3070,369,ordinary,15,development-2.1.5,3.771,
+RTX 5090,504,padded,20,published-v2.1.4,22.831,card shared with an idle second program
+RTX 5090,504,padded,20,release-package-2.1.5,25.632,re-scheduled zero-tail kernel selected at start-up
+CMP 170HX,504,padded,20,published-v2.1.4,3.991,
+CMP 170HX,504,padded,20,release-package-2.1.5,4.945,image kernel selected at start-up
