@@ -48,4 +48,30 @@ with tempfile.TemporaryDirectory(prefix="proxichorizo-launchers-") as temp:
                 assert ("--no-autotune" in argv) == (override in ["no-autotune", "extra-no-autotune"])
                 assert "unit-test-credential" not in result.stdout and "unit-test-seed" not in result.stdout
                 count += 1
+    # The flight sheet of a 2.1.5 report: pool as HOST:PORT without a scheme and "X" as the password. It must reach
+    # the miner as a stratum URL (http:// polls a stratum port and never gets a job) and without a seed.
+    for launcher in ["hiveos/h-run.sh", "mmpos/mmpos-run.sh", "smos/smos-run.sh", "mmpos/mmp-launch.sh"]:
+        for url, seed, want_url, want_seed in [("proxi.example.invalid:3355", "X", "stratum+tcp://proxi.example.invalid:3355", None),
+                                               ("http://127.0.0.1:8100", "x", "http://127.0.0.1:8100", None),
+                                               ("stratum+ssl://proxi.example.invalid:3356", "ab" * 32, "stratum+ssl://proxi.example.invalid:3356", "ab" * 32)]:
+            work = base / str(count)
+            work.mkdir()
+            shutil.copy2(ROOT / launcher, work / pathlib.Path(launcher).name)
+            capture = work / "arguments.json"
+            (work / "proxichorizo").write_text(stub)
+            (work / "proxichorizo").chmod(0o755)
+            (work / "h-manifest.conf").write_text('CUSTOM_CONFIG_FILENAME="' + str(work / "unused.conf") + '"\nCUSTOM_LOG_BASENAME="' + str(work / "miner") + '"\n')
+            (work / "mmp-external.conf").write_text("CUSTOM_API_PORT=4078\n")
+            env = dict(os.environ)
+            for name in ["PASSWORD", "POOL", "WALLET", "KEY_FILE", "VARIANT", "THREADS", "ITERS", "MINER_GROUPS", "EXTRA_ARGS", "DEVICES", "AUTOTUNE"]:
+                env.pop(name, None)
+            env.update(POOL_URL=url, TOKEN="test", SEED=seed, MINER="cuda", PX_TEST_CAPTURE=str(capture))
+            cmd = ["bash", str(work / pathlib.Path(launcher).name)]
+            if launcher.endswith("mmp-launch.sh"):
+                cmd += ["--pool", url, "--user", "test", "--password", seed]
+            subprocess.run(cmd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            argv = json.loads(capture.read_text())
+            assert argv[argv.index("--proxi") + 1] == want_url, (launcher, argv)
+            assert (argv[argv.index("--seed-hex") + 1] if "--seed-hex" in argv else None) == want_seed, (launcher, argv)
+            count += 1
 print("Launcher regression:", count, "CPU-only cases passed")

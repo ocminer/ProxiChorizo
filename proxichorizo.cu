@@ -3294,7 +3294,13 @@ static HttpResp http_do(const Url &u, const std::string &method, const std::stri
     for (;;) { ssize_t n = recv(fd, buf, (int)sizeof buf, 0); if (n < 0) { sock_close(fd); r.err = "recv failed/timeout"; return r; } if (n == 0) break; resp.append(buf, n); }
     sock_close(fd);
     size_t hdr_end = resp.find("\r\n\r\n");
-    if (hdr_end == std::string::npos) { r.err = "malformed response"; return r; }
+    if (hdr_end == std::string::npos) {
+        // No HTTP header at all: the usual reason is a stratum pool port given without stratum+tcp://
+        // (a URL without a scheme means the HTTP job server of `proxi node mine`).
+        if (resp.compare(0, 5, "HTTP/") == 0) r.err = "malformed response";
+        else r.err = "the answer is not HTTP: " + u.host + ":" + portstr + " is not an HTTP job server; for a stratum pool write stratum+tcp://" + u.host + ":" + portstr + " (or stratum+ssl:// on the pool's TLS port)";
+        return r;
+    }
     std::string head = resp.substr(0, hdr_end);
     std::string payload = resp.substr(hdr_end + 4);
     if (head.size() > 12) r.status = atoi(head.c_str() + 9);

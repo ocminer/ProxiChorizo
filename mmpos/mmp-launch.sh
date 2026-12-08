@@ -11,13 +11,14 @@ while [[ $i -lt ${#ARGS[@]} ]]; do
   esac
 done
 [[ -z $API_PORT || $API_PORT == 0 ]] && API_PORT=4078
-[[ -n $POOL && $POOL != *://* ]] && POOL="http://$POOL"
+# HOST:PORT without a scheme is a stratum pool; the HTTP job server of `proxi node mine` needs http:// in front.
+[[ -n $POOL && $POOL != *://* ]] && POOL="stratum+tcp://$POOL"
 sed -i "s/^CUSTOM_API_PORT=.*/CUSTOM_API_PORT=$API_PORT/" mmp-external.conf 2>/dev/null
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 BIN=./proxichorizo
 if [[ ${MINER:-} == cl || ( ${MINER:-} != cuda && ! -e /dev/nvidiactl && -x ./proxichorizo-cl ) ]]; then BIN=./proxichorizo-cl; fi
 CMD=("$BIN" --proxi "$POOL" --token "$USERV" --api-bind "127.0.0.1:$API_PORT" --name "${WORKER_NAME:-mmpos}")
-[[ -n $PASS && $PASS != x ]] && CMD+=(--seed-hex "${PASS:0:64}")
+[[ $PASS =~ ^[0-9a-fA-F]{64} ]] && CMD+=(--seed-hex "${PASS:0:64}")   # anything else ("x", a pool password) is not a seed
 CMD+=("${FINAL[@]}")
 echo "Starting ProxiChorizo ($BIN)"
 exec "${CMD[@]}"
