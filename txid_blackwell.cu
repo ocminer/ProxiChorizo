@@ -59,6 +59,14 @@ namespace txid_bw {
 static const unsigned char sched_image[] = {
 #include "txid_bw_sched_sm120.inc"
 };
+#ifdef _WIN32
+// Symbol of the CUDA driver library, for the kernel-image loaders (also used from txid_zero_tail.cuh).
+extern "C" void *px_driver_symbol(const char *name) {
+    static HMODULE h = LoadLibraryA("nvcuda.dll");
+    return h ? (void *)GetProcAddress(h, name) : nullptr;
+}
+#endif
+
 struct SchedApi {
     int (*load)(void **, const void *) = nullptr;
     int (*function)(void **, void *, const char *) = nullptr;

@@ -3,10 +3,9 @@
 #include "txid_cuda.cuh"
 #include "txid_zero_tail.h"
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+// The driver library is opened in txid_blackwell.cu: <windows.h> here would define macros that collide with names
+// in the device code.
+extern "C" void *px_driver_symbol(const char *name);   // txid_blackwell.cu
 #else
 #include <dlfcn.h>
 #endif
@@ -30,8 +29,7 @@ struct ImageApi {
     int (*launch)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **) = nullptr;
     ImageApi() {
 #ifdef _WIN32
-        HMODULE h = LoadLibraryA("nvcuda.dll");
-        auto sym = [&](const char *n) { return h ? (void *)GetProcAddress(h, n) : nullptr; };
+        auto sym = [&](const char *n) { return px_driver_symbol(n); };
 #else
         void *h = dlopen("libcuda.so.1", RTLD_NOW);
         auto sym = [&](const char *n) { return h ? dlsym(h, n) : nullptr; };
