@@ -59,6 +59,12 @@ namespace txid_bw {
 static const unsigned char sched_image[] = {
 #include "txid_bw_sched_sm120.inc"
 };
+static const unsigned char k29_image[] = {
+#include "txid_bw_k29_sm120.inc"
+};
+static const unsigned char straddle_image[] = {
+#include "txid_bw_straddle_sm120.inc"
+};
 #ifdef _WIN32
 // Symbol of the CUDA driver library, for the kernel-image loaders (also used from txid_zero_tail.cuh).
 extern "C" void *px_driver_symbol(const char *name) {
@@ -87,14 +93,167 @@ struct SchedApi {
 };
 static SchedApi &sched_api() { static SchedApi api; return api; }
 static void *sched_function[128];   // per device; written once under that device's tuning lock
-static void *sched_load() {   // null when the driver interface or the image is not usable on this card
-    const char *e = getenv("PX_TXID_BW_SCHED");
+static void *k29_function[128];
+static std::atomic<int> k29_state[128];     // 0 = untested, 1 = verified & enabled, -1 = disabled
+static std::mutex k29_mutex[128];
+static void *straddle_function[128];
+static std::atomic<int> straddle_state[128]; // 0 = untested, 1 = verified & enabled, -1 = disabled
+static std::mutex straddle_mutex[128];
+
+static void *image_load(const unsigned char *img, const char *sym, const char *env_var) {
+    const char *e = env_var ? getenv(env_var) : nullptr;
     if (e && !strcmp(e, "0")) return nullptr;
     SchedApi &api = sched_api();
     if (!api.ok()) return nullptr;
     void *module = nullptr, *fn = nullptr;
-    if (api.load(&module, sched_image) != 0 || api.function(&fn, module, "px_bw_sched") != 0) return nullptr;
+    if (api.load(&module, img) != 0 || api.function(&fn, module, sym) != 0) return nullptr;
     return fn;
+}
+static void *sched_load() { return image_load(sched_image, "px_bw_sched", "PX_TXID_BW_SCHED"); }
+
+static bool k29_launch_raw(void *fn, unsigned grid, cudaStream_t stream, const ParamsCore &p, uint32_t low, uint64_t fixed,
+        uint32_t full, uint32_t tail, HitRec *hits, unsigned *nhit, uint32_t nshift, const Plan01 &plan) {
+    constexpr unsigned block = 1024;
+    const uint64_t count = (uint64_t)grid * 512 * full + tail;
+    unsigned blocks = (grid + 1) / 2;
+    const uint64_t stride = (uint64_t)blocks * block;
+    uint32_t f = (uint32_t)(count / stride), t = (uint32_t)(count % stride);
+    ParamsCore q = p; Plan01 pl = plan;
+    void *args[] = {&q, &low, &fixed, &f, &t, &hits, &nhit, &nshift, &pl};
+    return sched_api().launch(fn, blocks, 1, 1, block, 1, 1, 0, (void *)stream, args, nullptr) == 0;
+}
+
+static bool k29_ready(int dev) {
+    if (dev < 0 || dev >= 128) return false;
+    int st = k29_state[dev].load(std::memory_order_acquire);
+    if (st != 0) return st > 0;
+    std::lock_guard<std::mutex> lock(k29_mutex[dev]);
+    st = k29_state[dev].load(std::memory_order_relaxed);
+    if (st != 0) return st > 0;
+    if (const char *e = getenv("PX_TXID_BW"); e && !strcmp(e, "0")) {
+        k29_state[dev].store(-1, std::memory_order_release); return false;
+    }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess || prop.major != 12 || prop.minor != 0) {
+        k29_state[dev].store(-1, std::memory_order_release); return false;
+    }
+    void *fn = image_load(k29_image, "px_bw_k29", "PX_TXID_BW_K29");
+    if (!fn) { k29_state[dev].store(-1, std::memory_order_release); return false; }
+    // Verify against CPU reference on 369-byte prefix across 3 windows (incl. wrap edge) at k=0
+    HitRec *hits = nullptr; unsigned *nhit = nullptr;
+    if (cudaMalloc(&hits, TXID_MAX_HITS * sizeof(HitRec)) != cudaSuccess || cudaMalloc(&nhit, sizeof(unsigned)) != cudaSuccess) {
+        cudaFree(hits); cudaFree(nhit); k29_state[dev].store(-1, std::memory_order_release); return false;
+    }
+    bool ok = true;
+    std::vector<uint8_t> prefix(369);
+    for (size_t i = 0; i < prefix.size(); ++i) prefix[i] = (uint8_t)(i * 31 + 7);
+    Params base{}; prepare(prefix.data(), 369, 0, base);
+    const uint64_t fixed_base = 0x0102000000000000ULL;
+    ParamsCore p = static_cast<const ParamsCore &>(base);
+    // Align 4-byte counter into word 14 high half (offset 113 -> off=113, OFF=3, nshift=8)
+    const uint32_t nshift = 8u;
+    uint64_t fixed = fixed_base;
+    for (int i = 0; i < 8; ++i) p.m[(113 + i) / 8] |= (uint64_t)(uint8_t)(fixed >> (56 - 8 * i)) << (8 * ((113 + i) % 8));
+    {
+        uint64_t c[16]; memcpy(c, p.vi, sizeof c); memcpy(p.vhc, c, sizeof c);
+        for (int j = 0; j < 4; ++j) {
+            g1(p.vhc[j], p.vhc[4+j], p.vhc[8+j], p.vhc[12+j], p.m[2*j]);
+            gf(c[j], c[4+j], c[8+j], c[12+j], p.m[2*j], p.m[2*j+1]);
+        }
+        memcpy(p.vc, c, sizeof c); memcpy(p.vhd, c, sizeof c); memcpy(p.vr, c, sizeof c);
+        for (int j = 0; j < 4; ++j) {
+            int a = j, b = 4 + (j + 1) % 4, cc = 8 + (j + 2) % 4, d = 12 + (j + 3) % 4;
+            g1(p.vhd[a], p.vhd[b], p.vhd[cc], p.vhd[d], p.m[8+2*j]);
+            gf(p.vr[a], p.vr[b], p.vr[cc], p.vr[d], p.m[8+2*j], p.m[9+2*j]);
+        }
+    }
+    Params tmp{}; static_cast<ParamsCore &>(tmp) = p; plan_snap(tmp, 14, false);
+    for (uint32_t low : {0u, 0x89abc123u, 0xfffffbffu}) {
+        if (!ok) break;
+        if (cudaMemset(nhit, 0, sizeof(unsigned)) != cudaSuccess ||
+            !k29_launch_raw(fn, 3, 0, p, low, fixed, 0, 1025, hits, nhit, nshift, tmp.q) ||
+            cudaDeviceSynchronize() != cudaSuccess) { ok = false; break; }
+        unsigned got = 0;
+        if (cudaMemcpy(&got, nhit, sizeof(unsigned), cudaMemcpyDeviceToHost) != cudaSuccess || got != 1025) { ok = false; break; }
+        std::vector<HitRec> res(1025);
+        if (cudaMemcpy(res.data(), hits, res.size() * sizeof(HitRec), cudaMemcpyDeviceToHost) != cudaSuccess) { ok = false; break; }
+        std::sort(res.begin(), res.end(), [](const HitRec &a, const HitRec &b) { return a.n < b.n; });
+        for (size_t i = 0; i < res.size(); ++i) {
+            uint8_t hh[32]; hash_nonce(prefix, res[i].n, hh);
+            uint32_t nb = (uint32_t)((res[i].n >> nshift) & 0xffffffffULL);
+            uint32_t nle = (uint32_t)(bswap64h(nb) >> 32);
+            if ((uint32_t)(nle - low) >= 1025u || res[i].h3 != load64le(hh + 24) || (i && res[i - 1].n == res[i].n)) {
+                ok = false; break;
+            }
+        }
+    }
+    cudaFree(hits); cudaFree(nhit);
+    if (!ok) {
+        fprintf(stderr, "GPU %d: Blackwell re-scheduled word-14 kernel not used (self-check failed)\n", dev);
+        k29_state[dev].store(-1, std::memory_order_release);
+        return false;
+    }
+    k29_function[dev] = fn;
+    k29_state[dev].store(1, std::memory_order_release);
+    return true;
+}
+
+static bool straddle_ready(int dev) {
+    if (dev < 0 || dev >= 128) return false;
+    int st = straddle_state[dev].load(std::memory_order_acquire);
+    if (st != 0) return st > 0;
+    std::lock_guard<std::mutex> lock(straddle_mutex[dev]);
+    st = straddle_state[dev].load(std::memory_order_relaxed);
+    if (st != 0) return st > 0;
+    if (const char *e = getenv("PX_TXID_BW"); e && !strcmp(e, "0")) {
+        straddle_state[dev].store(-1, std::memory_order_release); return false;
+    }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, dev) != cudaSuccess || prop.major != 12 || prop.minor != 0) {
+        straddle_state[dev].store(-1, std::memory_order_release); return false;
+    }
+    void *fn = image_load(straddle_image, "px_bw_straddle", "PX_TXID_BW_STRADDLE");
+    if (!fn) { straddle_state[dev].store(-1, std::memory_order_release); return false; }
+    HitRec *hits = nullptr; unsigned *nhit = nullptr;
+    if (cudaMalloc(&hits, TXID_MAX_HITS * sizeof(HitRec)) != cudaSuccess || cudaMalloc(&nhit, sizeof(unsigned)) != cudaSuccess) {
+        cudaFree(hits); cudaFree(nhit); straddle_state[dev].store(-1, std::memory_order_release); return false;
+    }
+    bool ok = true;
+    // Check all 7 straddle offsets (377..383), partial head/tail tiles and uint64 wrap at k=0
+    for (int len = 377; len <= 383 && ok; ++len) {
+        std::vector<uint8_t> prefix((size_t)len);
+        for (int i = 0; i < len; ++i) prefix[i] = (uint8_t)(i * 37 + len);
+        Params p{}; prepare(prefix.data(), len, 0, p);
+        ParamsCore pc = static_cast<const ParamsCore &>(p);
+        for (uint64_t first : {0x12345678ffffffc1ULL, 0xffffffffffffffe1ULL}) {
+            uint64_t count = 300;
+            if (cudaMemset(nhit, 0, sizeof(unsigned)) != cudaSuccess) { ok = false; break; }
+            void *args[] = {&pc, &p.q, &first, &count, &hits, &nhit};
+            if (sched_api().launch(fn, 2, 1, 1, 1024, 1, 1, 0, nullptr, args, nullptr) != 0 ||
+                cudaDeviceSynchronize() != cudaSuccess) { ok = false; break; }
+            unsigned got = 0;
+            if (cudaMemcpy(&got, nhit, sizeof(unsigned), cudaMemcpyDeviceToHost) != cudaSuccess || got != count) { ok = false; break; }
+            std::vector<HitRec> res(count);
+            if (cudaMemcpy(res.data(), hits, count * sizeof(HitRec), cudaMemcpyDeviceToHost) != cudaSuccess) { ok = false; break; }
+            std::sort(res.begin(), res.end(), [](const HitRec &a, const HitRec &b) { return a.n < b.n; });
+            for (size_t i = 0; i < res.size(); ++i) {
+                uint8_t hh[32]; hash_nonce(prefix, res[i].n, hh);
+                if (res[i].n - first >= count || res[i].h3 != load64le(hh + 24) || (i && res[i - 1].n == res[i].n)) {
+                    ok = false; break;
+                }
+            }
+            if (!ok) break;
+        }
+    }
+    cudaFree(hits); cudaFree(nhit);
+    if (!ok) {
+        fprintf(stderr, "GPU %d: Blackwell re-scheduled straddle kernel not used (self-check failed)\n", dev);
+        straddle_state[dev].store(-1, std::memory_order_release);
+        return false;
+    }
+    straddle_function[dev] = fn;
+    straddle_state[dev].store(1, std::memory_order_release);
+    return true;
 }
 static bool sched_launch(void *fn, unsigned grid, cudaStream_t stream, const ParamsCore &p, uint32_t low, uint64_t fixed,
         uint32_t full, uint32_t tail, HitRec *hits, unsigned *nhit) {
@@ -241,5 +400,23 @@ extern "C" void txid_bw_launch(int key, unsigned grid, unsigned block, cudaStrea
         txid_bw::tail_launch(mode,grid,stream,p,low,fixed,full,tail,hits,nhit,plan);
         return;
     }
+    if (key == 59) {
+        int dev = -1; cudaGetDevice(&dev);
+        if (txid_bw::k29_ready(dev) && txid_bw::k29_launch_raw(txid_bw::k29_function[dev], grid, stream, p, low, fixed, full, tail, hits, nhit, nshift, plan))
+            return;
+    }
     txid_bw::dispatch<0>(key, grid, block, stream, p, low, fixed, full, tail, hits, nhit, nshift, plan);
+}
+
+extern "C" bool txid_bw_straddle_launch(unsigned grid, unsigned block, cudaStream_t stream,
+        const txid::ParamsCore &p, const txid::Plan01 &q, uint64_t first, uint64_t count,
+        txid::HitRec *hits, unsigned *nhit) {
+    int dev = -1;
+    if (cudaGetDevice(&dev) != cudaSuccess || !txid_bw::straddle_ready(dev)) return false;
+    constexpr unsigned bw_block = 1024;
+    const uint64_t threads = (uint64_t)grid * block;
+    unsigned blocks = (unsigned)std::max<uint64_t>(1, (threads + bw_block - 1) / bw_block);
+    txid::ParamsCore pc = p; txid::Plan01 pl = q;
+    void *args[] = {&pc, &pl, &first, &count, &hits, &nhit};
+    return txid_bw::sched_api().launch(txid_bw::straddle_function[dev], blocks, 1, 1, bw_block, 1, 1, 0, (void *)stream, args, nullptr) == 0;
 }

@@ -69,6 +69,9 @@ def main2():
         elif f == '--regs': o['regs'] = [int(x) for x in av.pop(0).split(',')]
         elif f == '--nop': o['nop'] = True
         elif f == '--extra': o['extra'] = int(av.pop(0))
+        elif f == '--minlat-r': o['minlatr'] = int(av.pop(0))
+        elif f == '--minlat-p': o['minlatp'] = int(av.pop(0))
+        elif f == '--cap-ready0': o['capready0'] = int(av.pop(0))
         else: raise SystemExit('bad option ' + f)
     rnd = random.Random(o['seed'])
     ins = disasm(path, sym); a, b = region(ins); fmap = learn(ins, a, b)
@@ -262,7 +265,13 @@ def main2():
             if values[vid]['d'] == j:
                 if o['lat']: r = max(r, o['lat'])
                 elif I[j]['op'].startswith('IMAD.WIDE'): r = max(r, 8 + o['latadd'])
-                else: r = max(r, min(o['pl'].get((sh(I[j]['op']), values[vid]['kd'], sh(I[i]['op'])), 6), 7) + o['latadd'])
+                else:
+                    obs = min(o['pl'].get((sh(I[j]['op']), values[vid]['kd'], sh(I[i]['op'])), 6), 7)
+                    if o.get('minlatr'):
+                        fl = o['minlatp'] if values[vid]['kd'] == 'P' else o['minlatr']
+                        r = max(r, max(obs, fl) + o['latadd'])
+                    else:
+                        r = max(r, obs + o['latadd'])
         return r
     crit = [0] * n
     for i in range(n - 1, -1, -1):
@@ -304,7 +313,7 @@ def main2():
         freeR = [r for r in poolR if r not in lin_by_name]; freeP = [p for p in poolP if p not in lin_by_name]
         if o['maxlive']: freeR = freeR[:max(0, o['maxlive'] - sum(1 for v in livein if values[v]['kd'] == 'R' and values[v]['name'] in poolR))]
         loc = {v: values[v]['name'] for v in livein}; remaining = {v: len(values[v]['uses']) for v in values}
-        earliest = [I[i]['ready0'] for i in range(n)]; left = [len(pred[i]) for i in range(n)]; done = [None] * n
+        earliest = [min(I[i]['ready0'], o['capready0']) if o.get('capready0') else I[i]['ready0'] for i in range(n)]; left = [len(pred[i]) for i in range(n)]; done = [None] * n
         ready = [i for i in range(n) if left[i] == 0]; order = []; t = 0; lastlogic = None; assign = [None] * n; nextun = 0; idle = 0
         while len(order) < n:
             while nextun < n and done[nextun] is not None: nextun += 1

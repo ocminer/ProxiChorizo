@@ -11,12 +11,9 @@ TXQ uint64_t bw_add(uint64_t a, uint64_t b) {
     return ((uint64_t)hi << 32) | lo;
 }
 TXQ uint64_t bw_add_c(uint64_t a, uint64_t b) {
-    uint32_t lo, hi, one;
-    asm("mov.u32 %0, 1;" : "=r"(one));
-    asm("add.cc.u32 %0, %2, %4;\n\tmadc.lo.u32 %1, %3, %6, %5;"
-        : "=&r"(lo), "=&r"(hi)
-        : "r"((uint32_t)a), "r"((uint32_t)(a >> 32)), "r"((uint32_t)b), "r"((uint32_t)(b >> 32)), "r"(one));
-    return ((uint64_t)hi << 32) | lo;
+    // On Blackwell sm_120, IADD+IADD.X has lower latency and power than IADD+IMAD.X
+    // while still routing to the heavy integer pipe when the ALU pipe is busy.
+    return bw_add(a, b);
 }
 TXQ uint64_t bw_rot63(uint64_t x) {
     uint32_t lo, hi;

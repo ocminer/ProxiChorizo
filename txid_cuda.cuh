@@ -65,7 +65,7 @@ __device__ __forceinline__ void straddle_groups(const ParamsCore &p, const Plan0
 
 template <int ID>
 __global__ void __launch_bounds__(TXID_TPB) search_kernel(const ParamsCore p, uint64_t nbase, uint64_t count, uint32_t iters, HitRec *hits, unsigned *nhit, const Plan01 q) {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 610 || __CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 1200)
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 610)
     if constexpr (ID == 31) {
         straddle_groups<64>(p, q, nbase, count, hits, nhit);
         return;
@@ -111,8 +111,16 @@ template <int ID> static void launch_id(int id, unsigned grid, unsigned block, c
     if (id == ID) { search_kernel<ID><<<grid, block, 0, st>>>(static_cast<const ParamsCore &>(p), nbase, count, iters, hits, nhit, p.q); return; }
     if constexpr (ID < 31) launch_id<ID + 1>(id, grid, block, st, p, nbase, count, iters, hits, nhit);
 }
+#ifdef PX_BW_PTX
+extern "C" bool txid_bw_straddle_launch(unsigned grid, unsigned block, cudaStream_t stream,
+        const ParamsCore &p, const Plan01 &q, uint64_t first, uint64_t count, HitRec *hits, unsigned *nhit);
+#endif
 // one search launch over [nbase, nbase + count); grid*block*iters must cover count
 static inline void launch(unsigned grid, unsigned block, cudaStream_t st, const Params &p, uint64_t nbase, uint64_t count, uint32_t iters, HitRec *hits, unsigned *nhit) {
+#ifdef PX_BW_PTX
+    if ((int)p.kernel == 31 && txid_bw_straddle_launch(grid, block, st, static_cast<const ParamsCore &>(p), p.q, nbase, count, hits, nhit))
+        return;
+#endif
     launch_id<0>((int)p.kernel, grid, block, st, p, nbase, count, iters, hits, nhit);
 }
 

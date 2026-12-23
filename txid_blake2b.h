@@ -366,6 +366,34 @@ TXQ void straddle_midstate(const ParamsCore &p, uint64_t X, const Plan01 *q, uin
     for (int i = 0; i < 8; i++) h[i] = p.h[i] ^ v[i] ^ v[i + 8];
 }
 
+TXQ void straddle_precol(const ParamsCore &p, const uint64_t h[8], uint64_t vc[16]) {
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int i = 0; i < 8; i++) { vc[i] = h[i]; vc[i + 8] = iv(i); }
+    vc[12] ^= p.tfin; vc[14] = ~vc[14];
+    // Only column 0 reads m[0]; columns 1..3 are invariant across the aligned nonce tile.
+    gf(vc[1], vc[5], vc[9], vc[13], 0ULL, 0ULL);
+    gf(vc[2], vc[6], vc[10], vc[14], 0ULL, 0ULL);
+    gf(vc[3], vc[7], vc[11], vc[15], 0ULL, 0ULL);
+}
+
+TXQ uint64_t straddle_last_h3_precol(const ParamsCore &p, uint64_t X, const uint64_t vc[16], uint64_t h3_in) {
+    uint64_t m[16], v[16];
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int i = 0; i < 16; i++) { m[i] = 0; v[i] = vc[i]; }
+    m[0] = X >> (64 - p.shift);
+    gf(v[0], v[4], v[8], v[12], m[0], 0ULL);
+    gf(v[0], v[5], v[10], v[15], 0ULL, 0ULL);
+    gf(v[1], v[6], v[11], v[12], 0ULL, 0ULL);
+    gf(v[2], v[7], v[8], v[13], 0ULL, 0ULL);
+    gf(v[3], v[4], v[9], v[14], 0ULL, 0ULL);
+    rounds<1>(v, m);
+    return h3_in ^ v[3] ^ v[11];
+}
+
 TXQ uint64_t straddle_last_h3(const ParamsCore &p, uint64_t X, const uint64_t h[8]) {
     uint64_t m[16], v[16];
 #ifdef __CUDA_ARCH__

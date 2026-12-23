@@ -114,13 +114,24 @@ static inline void launch_zero_tail(unsigned grid, unsigned block, cudaStream_t 
 }
 struct CudaZeroTailSearch : CudaSearch {
     unsigned chosen_block=256;
+    void *test_image = nullptr;
     std::vector<HitRec> operator()(const Params &p, uint64_t first, uint64_t count) {
         std::vector<HitRec> out;
         if (!is_zero_tail(p)) return out;
         cudaMemset(d_n, 0, sizeof(unsigned));
         const unsigned block = 256, iters = 4;
         const unsigned grid = (unsigned)((count + block * iters - 1) / (block * iters));
-        if (count) launch_zero_tail(grid, block, 0, p, first, count, iters, d_hits, d_n,chosen_block);
+        if (test_image) {
+            // The self-check ranges straddle a low-word wrap. Exercise the image
+            // on both sides, sharing the hit counter. Never validate a fallback.
+            while (count) {
+                const uint64_t part = std::min<uint64_t>(count, (1ULL << 32) - (uint32_t)first);
+                if (!tail_image_launch(test_image, grid, block, 0, p, first, part, d_hits, d_n))
+                    return {{~0ULL, 0}};
+                first += part;
+                count -= part;
+            }
+        } else if (count) launch_zero_tail(grid, block, 0, p, first, count, iters, d_hits, d_n,chosen_block);
         if (cudaDeviceSynchronize() != cudaSuccess) return {{~0ULL, 0}};
         unsigned n = 0;
         if (cudaMemcpy(&n, d_n, sizeof n, cudaMemcpyDeviceToHost) != cudaSuccess) return {{~0ULL, 0}};
@@ -137,7 +148,8 @@ static inline int cuda_zero_tail_selfcheck(std::string &why) {
     if(!rc&&device>=0&&device<128) {
         zero_tail_image[device]=tail_image_load(prop);
         if(zero_tail_image[device]) {
-            search.chosen_block=1024;std::string image;
+            search.test_image = zero_tail_image[device];
+            std::string image;
             if(zero_tail_selfcheck(std::ref(search),image)){zero_tail_image[device]=nullptr;why+="; image kernel not used ("+image+")";}
             else why+="; image kernel "+image;
         }
