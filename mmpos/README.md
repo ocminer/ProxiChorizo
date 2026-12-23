@@ -1,7 +1,7 @@
-# ProxiChorizo 2.1.5 on mmpOS and SMOS
+# ProxiChorizo 2.1.6 on mmpOS and SMOS
 
 Both platforms use the standard Linux archive, containing CUDA and OpenCL miners:
-https://github.com/ocminer/ProxiChorizo/releases/download/v2.1.5/proxichorizo-2.1.5.tar.gz
+https://github.com/ocminer/ProxiChorizo/releases/download/v2.1.6/proxichorizo-2.1.6.tar.gz
 
 ## mmpOS
 

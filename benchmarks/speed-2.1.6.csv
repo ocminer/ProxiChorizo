@@ -1,0 +1,51 @@
+GPU,prefix_bytes,layout,seconds,binary,GH_s,note
+RTX 5090,504,padded,150,published-v2.1.5,25.606,live pool proxi.suprnova.cc
+RTX 5090,504,padded,150,release-2.1.6,25.980,live pool proxi.suprnova.cc; 75 accepted 0 rejected
+RTX 5090,369,ordinary,15,published-v2.1.5,20.683,hash-bench
+RTX 5090,369,ordinary,15,release-2.1.6,22.413,hash-bench
+RTX 5090,381,unpadded,15,published-v2.1.5,18.043,hash-bench
+RTX 5090,381,unpadded,15,release-2.1.6,22.381,hash-bench
+RTX 5080,504,padded,150,published-v2.1.5,13.245,live pool proxi.suprnova.cc
+RTX 5080,504,padded,150,release-2.1.6,13.483,live pool proxi.suprnova.cc; 74 accepted 0 rejected
+RTX 5080,369,ordinary,15,published-v2.1.5,10.779,hash-bench
+RTX 5080,369,ordinary,15,release-2.1.6,11.672,hash-bench
+RTX 5080,381,unpadded,15,published-v2.1.5,9.008,hash-bench
+RTX 5080,381,unpadded,15,release-2.1.6,11.512,hash-bench
+RTX 5070 Ti,504,padded,150,published-v2.1.5,11.126,live pool proxi.suprnova.cc
+RTX 5070 Ti,504,padded,150,release-2.1.6,11.288,live pool proxi.suprnova.cc; 70 accepted 0 rejected
+RTX 5070 Ti,369,ordinary,15,published-v2.1.5,8.873,hash-bench
+RTX 5070 Ti,369,ordinary,15,release-2.1.6,9.642,hash-bench
+RTX 5070 Ti,381,unpadded,15,published-v2.1.5,7.222,hash-bench
+RTX 5070 Ti,381,unpadded,15,release-2.1.6,9.574,hash-bench
+RTX 5060 Ti,504,padded,150,published-v2.1.5,5.202,live pool proxi.suprnova.cc
+RTX 5060 Ti,504,padded,150,release-2.1.6,5.239,live pool proxi.suprnova.cc; 35 accepted 0 rejected
+RTX 5060 Ti,369,ordinary,15,published-v2.1.5,4.163,hash-bench
+RTX 5060 Ti,369,ordinary,15,release-2.1.6,4.555,hash-bench
+RTX 5060 Ti,381,unpadded,15,published-v2.1.5,3.445,hash-bench
+RTX 5060 Ti,381,unpadded,15,release-2.1.6,4.519,hash-bench
+RX 7900 XTX,504,padded,150,published-v2.1.5,7.248,live pool proxi.suprnova.cc median of settled windows
+RX 7900 XTX,504,padded,150,release-2.1.6,7.574,live pool proxi.suprnova.cc median of settled windows; 61 accepted 0 rejected
+RX 7900 XTX,504,padded,15,published-v2.1.5,7.320,hash-bench
+RX 7900 XTX,504,padded,15,release-2.1.6,7.635,hash-bench
+RX 7900 XTX,381,unpadded,15,published-v2.1.5,6.586,hash-bench
+RX 7900 XTX,381,unpadded,15,release-2.1.6,6.872,hash-bench
+RX 7900 XTX,369,ordinary,15,published-v2.1.5,5.991,hash-bench
+RX 7900 XTX,369,ordinary,15,release-2.1.6,5.988,hash-bench; unchanged
+RX 9070 XT,504,padded,150,published-v2.1.5,5.547,live pool proxi.suprnova.cc median of settled windows
+RX 9070 XT,504,padded,150,release-2.1.6,5.761,live pool proxi.suprnova.cc median of settled windows; 85 accepted 0 rejected
+RX 9070 XT,504,padded,15,published-v2.1.5,5.651,hash-bench
+RX 9070 XT,504,padded,15,release-2.1.6,5.854,hash-bench
+RX 9070 XT,381,unpadded,15,published-v2.1.5,5.134,hash-bench
+RX 9070 XT,381,unpadded,15,release-2.1.6,5.237,hash-bench
+RX 9070 XT,369,ordinary,15,published-v2.1.5,4.667,hash-bench
+RX 9070 XT,369,ordinary,15,release-2.1.6,4.658,hash-bench; unchanged
+RX 7600 XT,504,padded,150,published-v2.1.5,2.534,live pool proxi.suprnova.cc
+RX 7600 XT,504,padded,150,release-2.1.6,2.600,live pool proxi.suprnova.cc; 33 accepted 0 rejected
+RX 7600 XT,504,padded,15,published-v2.1.5,2.539,hash-bench
+RX 7600 XT,504,padded,15,release-2.1.6,2.606,hash-bench
+RX 7600 XT,381,unpadded,15,published-v2.1.5,2.282,hash-bench
+RX 7600 XT,381,unpadded,15,release-2.1.6,2.299,hash-bench
+RX 7600 XT,369,ordinary,15,published-v2.1.5,2.063,hash-bench
+RX 7600 XT,369,ordinary,15,release-2.1.6,2.068,hash-bench
+Radeon Instinct MI50,504,padded,15,published-v2.1.5,3.250,hash-bench; live pool +1.0% with 36 accepted 0 rejected
+Radeon Instinct MI50,504,padded,15,release-2.1.6,3.278,hash-bench; live pool +1.0% with 36 accepted 0 rejected

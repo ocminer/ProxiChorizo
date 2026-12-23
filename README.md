@@ -16,9 +16,26 @@ own `proxi node mine` controller also supports keyless Blake2b work. Earlier VRF
 work remains available for legacy jobs. All kernels remain readable; the miner
 does not change clocks, power allowances or fans unless you give one of the [tuning options](USAGE.md#6c-gpu-tuning-optional).
 
-Setup: [current quick start](QUICKSTART-v2.1.5.md) · [usage](USAGE.md) · [HiveOS](hiveos/README.md) ·
+Setup: [current quick start](QUICKSTART-v2.1.6.md) · [usage](USAGE.md) · [HiveOS](hiveos/README.md) ·
 [Docker](docker/README.md) · [mmpOS / SMOS](mmpos/README.md) ·
 [ready-to-edit examples](examples/README.md).
+
+### 2.1.6 — faster on NVIDIA RTX 50 series and AMD cards
+
+Same hardware, no new options. Published 2.1.5 against 2.1.6 on `proxi.suprnova.cc` (padded 504-byte job, stock, Linux, zero rejected shares):
+
+| Card | 2.1.5 | 2.1.6 | Gain |
+|---|---:|---:|---:|
+| NVIDIA RTX 5090 | 25.61 GH/s | 25.98 GH/s | +1.5 % |
+| NVIDIA RTX 5080 | 13.25 GH/s | 13.48 GH/s | +1.8 % |
+| NVIDIA RTX 5070 Ti | 11.13 GH/s | 11.29 GH/s | +1.5 % |
+| NVIDIA RTX 5060 Ti | 5.20 GH/s | 5.24 GH/s | +0.7 % |
+| AMD RX 7900 XTX | 7.25 GH/s | 7.57 GH/s | +4.5 % |
+| AMD RX 9070 XT | 5.55 GH/s | 5.76 GH/s | +3.8 % |
+| AMD RX 7600 XT | 2.53 GH/s | 2.60 GH/s | +2.6 % |
+| AMD Radeon Instinct MI50 | 3.25 GH/s | 3.28 GH/s | +0.9 % |
+
+Ordinary (369-byte) and unpadded (381-byte) jobs are also significantly faster on the RTX 50 series (`+8.3 %` to `+9.4 %` ordinary, `+24.0 %` to `+32.6 %` unpadded) and on AMD RX 7900 XTX / RX 9070 XT (`+2.0 %` to `+4.3 %` unpadded). Every card verifies and times candidates against the CPU at start-up and keeps the fastest path automatically. [Release notes](RELEASE-v2.1.6.md).
 
 ### 2.1.5 — faster on the RTX 30, 40 and 50 series
 
@@ -478,9 +495,9 @@ distribution); the Windows archive brings its own. The pool's certificate is che
   PROX address, password empty for Blake2b. Worker name = the rig name. Existing tokens also work.
 * **MMPOS / SMOS:** the same tarball, launchers `mmpos-run.sh` / `smos-run.sh`; pool URL as
   above, user = PROX address (or existing token), password empty for Blake2b (see [USAGE.md](USAGE.md)).
-* **Docker (NVIDIA):** `ocminersupr/proxichorizo:2.1.5` with `TOKEN=YOUR_PROX_ADDRESS`
+* **Docker (NVIDIA):** `ocminersupr/proxichorizo:2.1.6` with `TOKEN=YOUR_PROX_ADDRESS`
   and optionally `POOL_URL` (default `stratum+tcp://proxi.suprnova.cc:3355`); see `docker/README.md`.
-* **Docker (AMD):** `ocminersupr/proxichorizo:2.1.5-amd` (also `:amd`), the OpenCL miner with AMD's
+* **Docker (AMD):** `ocminersupr/proxichorizo:2.1.6-amd` (also `:amd`), the OpenCL miner with AMD's
   ROCm OpenCL runtime inside; the host needs only the amdgpu driver (`--device /dev/kfd --device /dev/dri`).
 
 ### Is it working?
