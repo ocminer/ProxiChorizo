@@ -73,6 +73,7 @@ __constant ulong TX_IV[8] = {0x6a09e667f3bcc908UL, 0xbb67ae8584caa73bUL, 0x3c6ef
     } }
 
 inline ulong tx_bswap(ulong x) { return as_ulong(as_uchar8(x).s76543210); }
+inline uint tx_bswap32(uint x) { return as_uint(as_uchar4(x).s3210); }
 
 // shape (a): output word 3 for nonce word X
 #define TX_H3_A(W, SH, X, out) { \
@@ -127,15 +128,36 @@ TX_KERNEL(31, TX_H3_B(X, h3))
 
 
 // The caller proves that the final block is 120 zero bytes followed by the
-// nonce. Literal zeros let the OpenCL compiler delete the message additions.
-#define TX_H3_ZERO(X, out) { \
-    ulong m[16], v[16]; \
+// nonce, and splits launches at low-word wrap so the high 32 nonce bits stay fixed.
+#define TX_ZERO_INIT(X, vhd34) \
+    ulong v[16]; \
+    _Pragma("unroll") for (int i = 0; i < 16; ++i) v[i] = P[P_VR + i]; \
+    v[3] = (vhd34) + (X); \
+    v[14] = TX_ROR(P[P_VHD + 14] ^ v[3], 16); \
+    v[9] = P[P_VHD + 9] + v[14]; \
+    v[4] = TX_ROR(P[P_VHD + 4] ^ v[9], 63);
+
+#define TX_ZERO_KERNEL(ID, ROUNDS_BODY) \
+__kernel __attribute__((reqd_work_group_size(TX_WG, 1, 1))) void txid_k##ID(__constant ulong *P, ulong nbase, ulong count, uint iters, __global ulong2 *hits, __global uint *nhit) { \
+    const uint gid = (uint)get_global_id(0), stride = (uint)get_global_size(0); \
+    const uint limit = (uint)(count / stride) + (gid < (uint)(count % stride)); \
+    const ulong high = nbase & 0xffffffff00000000UL, mask = P[P_MASK], h3p = P[P_H + 3], vhd34 = P[P_VHD + 3] + P[P_VHD + 4]; \
+    const uint x_lo = tx_bswap32((uint)(nbase >> 32)); \
+    uint n = (uint)nbase + gid; \
+    for (uint it = 0; it < limit; ++it, n += stride) { \
+        const ulong X = as_ulong((uint2)(x_lo, tx_bswap32(n))); \
+        TX_ZERO_INIT(X, vhd34) \
+        ROUNDS_BODY \
+        const ulong h3 = h3p ^ v[3] ^ v[11]; \
+        if ((h3 & mask) == 0) { uint s = atomic_inc(nhit); if (s < TX_MAX_HITS) hits[s] = (ulong2)(high | (ulong)n, h3); } \
+    } }
+
+TX_ZERO_KERNEL(32, { \
+    ulong m[16]; \
     _Pragma("unroll") for (int i = 0; i < 15; ++i) m[i] = 0; \
-    m[15] = (X); \
-    TX_ROUND0(15, 0) \
+    m[15] = X; \
     TX_ROUNDS(1) \
-    out = P[P_H + 3] ^ v[3] ^ v[11]; }
-TX_KERNEL(32, TX_H3_ZERO(X, h3))
+})
 
 #ifdef TX_RDNA3_SPECIALIZED
 // For an input split across two BLAKE2b blocks, sh is the bit length of
@@ -163,17 +185,50 @@ void tx_prepare_straddle(__constant ulong *P, ulong nonce, uint sh, __local ulon
     for (int i=0;i<16;++i) saved[i]=v[i];
     saved[16]=h[3];
 }
+// Run one elementary BLAKE2b step across the four independent columns
+// before the next dependent step.
+#define TX_ALIGNED_FOUR(H,EXPR) { \
+    _Pragma("unroll") for (uint lane=0;lane<4;++lane) { \
+        const uint a=lane,b=4+(lane+(H))%4,c=8+(lane+2*(H))%4,d=12+(lane+3*(H))%4; \
+        EXPR; \
+    } \
+}
+#define TX_ALIGNED_HALF_W(H,WORD,VAL) { \
+    TX_ALIGNED_FOUR(H,v[a]+=v[b]+(TX_SIGMA[r][8*(H)+2*lane]==(WORD)?(VAL):0UL)) \
+    TX_ALIGNED_FOUR(H,v[d]=TX_ROR(v[d]^v[a],32)) \
+    TX_ALIGNED_FOUR(H,v[c]+=v[d]) \
+    TX_ALIGNED_FOUR(H,v[b]=TX_ROR(v[b]^v[c],24)) \
+    TX_ALIGNED_FOUR(H,v[a]+=v[b]+(TX_SIGMA[r][8*(H)+2*lane+1]==(WORD)?(VAL):0UL)) \
+    TX_ALIGNED_FOUR(H,v[d]=TX_ROR(v[d]^v[a],16)) \
+    TX_ALIGNED_FOUR(H,v[c]+=v[d]) \
+    TX_ALIGNED_FOUR(H,v[b]=TX_ROR(v[b]^v[c],63)) \
+}
+
 static inline __attribute__((always_inline))
 ulong tx_finish_straddle(__local ulong *saved, ulong suffix) {
-    ulong v[16], m[16] = {0}; m[0]=suffix;
+    ulong v[16];
     #pragma unroll
     for(int i=0;i<16;++i) v[i]=saved[i];
     GF(v[0],v[4],v[8],v[12],suffix,0UL)
+#ifdef TX_STRADDLE_INTERLEAVE
+    TX_ALIGNED_FOUR(1,v[a]+=v[b])
+    TX_ALIGNED_FOUR(1,v[d]=TX_ROR(v[d]^v[a],32))
+    TX_ALIGNED_FOUR(1,v[c]+=v[d])
+    TX_ALIGNED_FOUR(1,v[b]=TX_ROR(v[b]^v[c],24))
+    TX_ALIGNED_FOUR(1,v[a]+=v[b])
+    TX_ALIGNED_FOUR(1,v[d]=TX_ROR(v[d]^v[a],16))
+    TX_ALIGNED_FOUR(1,v[c]+=v[d])
+    TX_ALIGNED_FOUR(1,v[b]=TX_ROR(v[b]^v[c],63))
+    #pragma unroll
+    for(uint r=1;r<12;++r) { TX_ALIGNED_HALF_W(0,0,suffix) TX_ALIGNED_HALF_W(1,0,suffix) }
+#else
+    ulong m[16] = {0}; m[0]=suffix;
     GF(v[0],v[5],v[10],v[15],0UL,0UL)
     GF(v[1],v[6],v[11],v[12],0UL,0UL)
     GF(v[2],v[7],v[8],v[13],0UL,0UL)
     GF(v[3],v[4],v[9],v[14],0UL,0UL)
     TX_ROUNDS(1)
+#endif
     return saved[16]^v[3]^v[11];
 }
 // One group prepares contiguous 256-nonce chunks. Sixteen uses 2,176 B of LDS.
@@ -215,31 +270,7 @@ void txid_straddle(__constant ulong *P, ulong nbase, ulong count, uint iters,
     }
 }
 
-// Run one elementary BLAKE2b step across the four independent columns
-// before the next dependent step. All message words except word 15 are zero.
-#define TX_ALIGNED_FOUR(H,EXPR) { \
-    _Pragma("unroll") for (uint lane=0;lane<4;++lane) { \
-        const uint a=lane,b=4+(lane+(H))%4,c=8+(lane+2*(H))%4,d=12+(lane+3*(H))%4; \
-        EXPR; \
-    } \
-}
-#define TX_ALIGNED_HALF(H) { \
-    TX_ALIGNED_FOUR(H,v[a]+=v[b]+(TX_SIGMA[r][8*(H)+2*lane]==15?X:0UL)) \
-    TX_ALIGNED_FOUR(H,v[d]=TX_ROR(v[d]^v[a],32)) \
-    TX_ALIGNED_FOUR(H,v[c]+=v[d]) \
-    TX_ALIGNED_FOUR(H,v[b]=TX_ROR(v[b]^v[c],24)) \
-    TX_ALIGNED_FOUR(H,v[a]+=v[b]+(TX_SIGMA[r][8*(H)+2*lane+1]==15?X:0UL)) \
-    TX_ALIGNED_FOUR(H,v[d]=TX_ROR(v[d]^v[a],16)) \
-    TX_ALIGNED_FOUR(H,v[c]+=v[d]) \
-    TX_ALIGNED_FOUR(H,v[b]=TX_ROR(v[b]^v[c],63)) \
-}
-static inline __attribute__((always_inline))
-ulong tx_sched_h3(__constant ulong *P,ulong X) {
-    ulong v[16],m[16]={0};m[15]=X;
-    TX_ROUND0(15,0)
-    #pragma unroll
-    for(uint r=1;r<12;++r) { TX_ALIGNED_HALF(0) TX_ALIGNED_HALF(1) }
-    return P[P_H+3]^v[3]^v[11];
-}
-TX_KERNEL(33,h3=tx_sched_h3(P,X);)
+TX_ZERO_KERNEL(33, { \
+    _Pragma("unroll") for (uint r = 1; r < 12; ++r) { TX_ALIGNED_HALF_W(0, 15, X) TX_ALIGNED_HALF_W(1, 15, X) } \
+})
 #endif

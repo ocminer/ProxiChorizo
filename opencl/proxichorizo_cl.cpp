@@ -28,6 +28,11 @@
 #include <ctime>
 #include <condition_variable>
 #include <set>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include "../txid_zero_tail.h"   // txid-blake2b work of library upgrade 6: CPU reference and per-job precomputation
 #include "../px_tune.h"         // optional GPU tuning (power limit, clocks, fan); used by host_common.inc
@@ -488,8 +493,49 @@ struct TxProg {
     bool use_plan29 = false, use_straddle = false, use_scheduled = false;
     bool prior_special = false, prior_plan = false, plan_ok = true;
     int zero_choice = -1, plan_choice = -1, straddle_choice = -1;
+    // The tuned build: the same source compiled with tx_sched_opts(). It is checked like the first
+    // build and the start-up timing decides per kernel which of the two runs (alt_of).
+    TxProg *alt = nullptr; std::string sched;
+    bool alt_of[33] = {}, alt_done[33] = {}; int force_alt = -1;
 };
 static std::map<cl_device_id, TxProg *> g_txprogs;
+// A 64-bit addition is two 32-bit instructions joined by a carry. Where the second follows the
+// first closely the card waits; the driver's compiler has an instruction order that keeps them
+// apart. Only the order changes: the compiler's own safeguards stay on (on RDNA4 the wait it
+// puts before each carry read is required by the hardware and must not be switched off).
+// RDNA3 and RDNA4 get the tuned build; PX_TXID_SCHED=0 switches it off, any other value is
+// given to the compiler as it is (diagnostics).
+static std::string tx_sched_opts(const ClDev &dev) {
+    if (const char *e = getenv("PX_TXID_SCHED")) return strcmp(e, "0") ? std::string(e) : std::string();
+    if (dev.name.rfind("gfx11", 0) == 0 || dev.name.rfind("gfx12", 0) == 0) return "-Wb,-misched=gcn-max-ilp";
+    return std::string();
+}
+// A compiler that does not know one of these options ends the process instead of reporting a
+// failed build, so they are tried in a child process first (--probe-build).
+static bool tx_probe_opts(const ClDev &dev, const std::string &opts) {
+#ifdef _WIN32
+    (void)dev; (void)opts; return false;
+#else
+    const std::string index = std::to_string(&dev - g_devs.data());
+    const pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        const int nul = open("/dev/null", O_WRONLY);
+        if (nul >= 0) { dup2(nul, 1); dup2(nul, 2); }
+        execl("/proc/self/exe", "proxichorizo-cl", "--probe-build", index.c_str(), opts.c_str(), (char *)nullptr);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return false;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
+}
+static int probe_build(ClDev &d, const std::string &opts) {
+    cl_int err; const char *src = "__kernel void probe(__global ulong *a) { a[get_global_id(0)] += 1; }"; size_t len = strlen(src);
+    cl_context ctx = clCreateContext(nullptr, 1, &d.id, nullptr, nullptr, &err); if (err != CL_SUCCESS) return 1;
+    cl_program p = clCreateProgramWithSource(ctx, 1, &src, &len, &err); if (err != CL_SUCCESS) return 1;
+    return clBuildProgram(p, 1, &d.id, ("-cl-std=CL1.2 " + opts).c_str(), nullptr, nullptr) == CL_SUCCESS ? 0 : 1;
+}
 static TxProg *get_txprog(ClDev &dev) {
     std::lock_guard<std::mutex> l(g_prog_mu);
     auto it = g_txprogs.find(dev.id); if (it != g_txprogs.end()) return it->second;
@@ -503,7 +549,8 @@ static TxProg *get_txprog(ClDev &dev) {
     bool specialized = !(rdna3 && !strcmp(rdna3, "0"));
     tp->prior_special = dev.name.rfind("gfx11", 0) == 0;                             // RDNA3 (RX 7900 XTX, RX 7600 XT)
     tp->prior_plan = dev.name == "gfx1102" || dev.name.rfind("gfx906", 0) == 0;      // Navi 33 (RX 7600 XT), Vega 20 (MI50)
-    const std::string optimized = opts + " -DTX_RDNA3_SPECIALIZED";
+    const bool rdna34 = dev.name.rfind("gfx11", 0) == 0 || dev.name.rfind("gfx12", 0) == 0;
+    const std::string optimized = opts + " -DTX_RDNA3_SPECIALIZED" + (rdna34 ? " -DTX_STRADDLE_INTERLEAVE" : "");
     err = clBuildProgram(tp->p, 1, &dev.id, specialized ? optimized.c_str() : opts.c_str(), nullptr, nullptr);
     if (specialized && err != CL_SUCCESS) {
         log_warn("[txid-blake2b] optional kernels did not build on " + dev_label(dev) + "; compiling the standard kernels");
@@ -523,11 +570,23 @@ static TxProg *get_txprog(ClDev &dev) {
     }
     tp->use_straddle = tp->use_scheduled = tp->prior_special;
     tp->use_plan29 = tp->prior_plan;
+    tp->sched = tx_sched_opts(dev);
+    if (!tp->sched.empty() && tx_probe_opts(dev, tp->sched)) {
+        TxProg *alt = new TxProg(); alt->dev = &dev; bool ok = true;
+        auto kernel = [&](const char *nm) { cl_kernel k = clCreateKernel(alt->p, nm, &err); ok = ok && err == CL_SUCCESS; return k; };
+        alt->p = clCreateProgramWithSource(dev.ctx, 1, &src, &len, &err);
+        if (err == CL_SUCCESS && clBuildProgram(alt->p, 1, &dev.id, ((specialized ? optimized : opts) + " " + tp->sched).c_str(), nullptr, nullptr) == CL_SUCCESS) {
+            for (int i = 0; i < 33; i++) { char nm[32]; snprintf(nm, sizeof nm, "txid_k%d", i); alt->k[i] = kernel(nm); }
+            alt->plan29 = kernel("txid_plan29");
+            if (specialized) { alt->straddle = kernel("txid_straddle"); alt->scheduled = kernel("txid_k33"); }
+            if (ok) tp->alt = alt;
+        }
+    }
     if (const char *e = getenv("PX_TXID_PLAN")) {
         if (!strcmp(e, "0")) { tp->use_plan29 = false; tp->plan_ok = false; }
         if (!strcmp(e, "1")) { tp->use_plan29 = true; tp->plan_choice = 1; } // diagnostics; startup CPU checks still mandatory
     }
-    logln("[txid-blake2b] built for " + dev.name + " in " + std::to_string((int)(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1000)) + " ms");
+    logln("[txid-blake2b] built for " + dev.name + " in " + std::to_string((int)(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1000)) + " ms" + (tp->alt ? ", with a tuned build" : ""));
     g_txprogs[dev.id] = tp;
     return tp;
 }
@@ -536,14 +595,16 @@ static cl_int tx_enqueue(TxProg *tp, cl_mem params, int kernel, uint64_t nbase, 
     if (!groups || groups > UINT32_MAX / TX_WG) return CL_INVALID_GLOBAL_WORK_SIZE;
     if (kernel < 0 || kernel > 32) return CL_INVALID_KERNEL;
     const bool planned = tp->use_plan29 && kernel == 29;
-    cl_kernel k = tp->k[kernel];
-    if (planned) k = tp->plan29;
-    if (kernel == 31 && tp->straddle && tp->use_straddle) k = tp->straddle;
-    if (kernel == 32 && tp->scheduled && tp->use_scheduled) k = tp->scheduled;
+    const TxProg *ks = tp->alt && (tp->force_alt >= 0 ? tp->force_alt == 1 : tp->alt_of[kernel]) ? tp->alt : tp;
+    cl_kernel k = ks->k[kernel];
+    if (planned) k = ks->plan29;
+    if (kernel == 31 && tp->straddle && ks->straddle && tp->use_straddle) k = ks->straddle;
+    if (kernel == 32 && tp->scheduled && ks->scheduled && tp->use_scheduled) k = ks->scheduled;
     // Preserve the exact nonce interval, including a partial group or a 64-bit wrap.
-    // The optimized loop needs no 64-bit carry in its per-nonce hot path.
+    // The optimized loops (plan29 and zero-tail k32/k33) need no 64-bit carry in their hot path.
+    const bool split32 = planned || kernel == 32;
     do {
-        cl_ulong nb = nbase, cn = planned ? std::min<uint64_t>(count, (1ULL << 32) - (uint32_t)nbase) : count;
+        cl_ulong nb = nbase, cn = split32 ? std::min<uint64_t>(count, (1ULL << 32) - (uint32_t)nbase) : count;
         cl_int err = CL_SUCCESS;
         err |= clSetKernelArg(k, 0, sizeof params, &params); err |= clSetKernelArg(k, 1, sizeof nb, &nb);
         err |= clSetKernelArg(k, 2, sizeof cn, &cn); err |= clSetKernelArg(k, 3, sizeof iters, &iters);
@@ -592,6 +653,16 @@ static int cl_txid_selfcheck(ClDev &d, std::string &why) {
     // kernel, then the standard ones.
     TxProg *tp = search.tp;
     const bool keep_plan = tp->use_plan29, keep_straddle = tp->use_straddle, keep_scheduled = tp->use_scheduled;
+    bool tuned_ok = false;
+    if (tp->alt) {   // the tuned build first, optional and standard kernels; one failure and it is not used
+        tp->force_alt = 1;
+        tp->use_plan29 = tp->plan_ok; tp->use_straddle = tp->use_scheduled = true;
+        int arc = check();
+        if (!arc) { tp->use_plan29 = tp->use_straddle = tp->use_scheduled = false; why.clear(); arc = check(); }
+        if (arc) { log_warn("[txid-blake2b] the tuned build failed its check on " + dev_label(d) + ": " + why + "; using the first build only"); tp->alt = nullptr; }
+        tuned_ok = !arc; why.clear();
+    }
+    tp->force_alt = tp->alt ? 0 : -1;
     tp->use_plan29 = tp->plan_ok; tp->use_straddle = tp->use_scheduled = true;
     int rc = check();
     if (rc) {
@@ -607,7 +678,9 @@ static int cl_txid_selfcheck(ClDev &d, std::string &why) {
     why.clear();
     rc = check();
     if (!rc && !optional.empty()) why += "; optional kernels passed the same checks";
+    if (!rc && tuned_ok) why += "; tuned build passed the same checks";
     tp->use_plan29 = keep_plan && tp->plan_ok; tp->use_straddle = keep_straddle; tp->use_scheduled = keep_scheduled;
+    tp->force_alt = -1;
     return rc;
 }
 // Use the existing kernel if a particular OpenCL compiler/card does better
@@ -621,17 +694,29 @@ static int cl_tail_select(TxProg *tp, const txid::Params &input, cl_mem params,
     const bool want_zero = padded && tp->zero_choice < 0 && !(force && (!strcmp(force, "0") || !strcmp(force, "1")));
     const bool want_plan = !padded && base == 29 && tp->plan_ok && tp->plan_choice < 0;
     const bool want_straddle = !padded && base == 31 && tp->straddle && tp->straddle_choice < 0;
+    const int key = padded ? 32 : base;
+    // A diagnostic build choice still allows calibration of variants within that build.
+    const char *build_override = getenv("PX_TXID_BUILD");
+    const bool forced = tp->alt && build_override && (!strcmp(build_override, "0") || !strcmp(build_override, "1"));
+    const bool compare_builds = tp->alt && !forced;
+    if (forced) {
+        tp->alt_done[key] = true;
+        tp->alt_of[key] = build_override[0] == '1';
+        if (padded) tp->alt_of[30] = tp->alt_of[key];
+    }
     if (padded && force && !strcmp(force, "0")) return 30;
     if (padded && force && !strcmp(force, "1")) tp->zero_choice = 32;
-    if (!want_zero && !want_plan && !want_straddle) return padded ? (tp->zero_choice >= 0 ? tp->zero_choice : 32) : base;
+    const bool want_alt = tp->alt && !tp->alt_done[key];
+    if (!want_zero && !want_plan && !want_straddle && !want_alt) return padded ? (tp->zero_choice >= 0 ? tp->zero_choice : 32) : base;
     txid::Params p = input; p.mask = ~0ULL;
     cl_command_queue q = tp->dev->q;
     CL_CHECK(clEnqueueWriteBuffer(q, params, CL_TRUE, 0, sizeof p, &p, 0, nullptr, nullptr));
     const cl_uint iters = 32; const cl_ulong first = 0xa1b2000000000000ULL;
     const uint64_t count = (uint64_t)groups * TX_WG * iters;
-    // variant: the optional kernel of this job's shape on (1) or off (0)
-    auto sample = [&](int mode, bool variant) {
+    // variant: the optional kernel of this job's shape on (1) or off (0); alt: the tuned build
+    auto sample = [&](int mode, bool variant, bool alt) {
         tp->use_plan29 = tp->use_straddle = tp->use_scheduled = variant;
+        tp->force_alt = alt ? 1 : 0;
         double measured = 0;
         for (int phase = 0; phase < 2; ++phase) {
             double total = 0; unsigned samples = 0;
@@ -649,40 +734,70 @@ static int cl_tail_select(TxProg *tp, const txid::Params &input, cl_mem params,
         return measured;
     };
     const bool keep_plan = tp->use_plan29, keep_straddle = tp->use_straddle, keep_scheduled = tp->use_scheduled;
-    // Contenders: {kernel, optional variant}. Three passes, the middle one reversed, best arm of
-    // each: a disturbance from outside only ever makes an arm slower.
-    struct Arm { int mode; bool variant; double ms; };
+    // Contenders: {kernel, optional variant, build}. Three passes, the middle one reversed, best arm
+    // of each: a disturbance from outside only ever makes an arm slower. A choice made earlier
+    // (or forced) is timed as it is, in both builds.
+    struct Arm { int mode; bool variant, alt; double ms; };
     std::vector<Arm> arms;
-    if (padded) {
-        arms.push_back({30, false, 0}); arms.push_back({32, false, 0});
-        if (tp->scheduled) arms.push_back({32, true, 0});
-    } else {
-        arms.push_back({base, false, 0}); arms.push_back({base, true, 0});
+    const bool want_variant = want_plan || want_straddle;
+    for (int build = 0; build <= (compare_builds ? 1 : 0); ++build) {
+        const bool alt = forced ? tp->alt_of[key] : build != 0;
+        if (padded && want_zero) {
+            arms.push_back({30, false, alt, 0}); arms.push_back({32, false, alt, 0});
+            if (tp->scheduled) arms.push_back({32, true, alt, 0});
+        } else if (padded) arms.push_back({tp->zero_choice >= 0 ? tp->zero_choice : 32, keep_scheduled, alt, 0});
+        else if (want_variant) { arms.push_back({base, false, alt, 0}); arms.push_back({base, true, alt, 0}); }
+        else arms.push_back({base, base == 29 ? keep_plan : base == 31 ? keep_straddle : false, alt, 0});
     }
+    // A card coming out of idle runs faster than its steady rate for most of a second, which would
+    // favour whichever arm is timed then; the two builds are a few percent apart, so load it first.
+    if (tp->alt) for (int i = 0; i < 8; ++i) sample(arms[0].mode, arms[0].variant, arms[0].alt);
     for (int pass = 0; pass < 3; ++pass) for (size_t i = 0; i < arms.size(); ++i) {
         Arm &arm = arms[pass == 1 ? arms.size() - 1 - i : i];
-        const double ms = sample(arm.mode, arm.variant);
+        const double ms = sample(arm.mode, arm.variant, arm.alt);
         if (!(arm.ms > 0) || ms < arm.ms) arm.ms = ms;
     }
     CL_CHECK(clEnqueueWriteBuffer(q, params, CL_TRUE, 0, sizeof input, &input, 0, nullptr, nullptr));
     tp->use_plan29 = keep_plan; tp->use_straddle = keep_straddle; tp->use_scheduled = keep_scheduled;
+    tp->force_alt = -1;
     // A prior measured on this family is kept unless it is slower here; otherwise a 2% gain decides.
     auto prefer = [](bool prior, double variant, double plain) { return prior ? variant < plain * 1.02 : variant < plain * .98; };
+    // The choice within one build, by the rules above; then the tuned build needs 1% over the first.
+    struct Pick { int kernel; bool variant; double ms; };
+    auto pick = [&](size_t at) -> Pick {
+        if (padded && want_zero) {
+            const double existing = arms[at].ms, plain = arms[at + 1].ms, scheduled = tp->scheduled ? arms[at + 2].ms : 0;
+            const bool use = scheduled > 0 && prefer(tp->prior_special, scheduled, plain);
+            const double zero = use ? scheduled : plain;
+            return zero < existing * .98 ? Pick{32, use, zero} : Pick{30, use, existing};
+        }
+        if (!padded && want_variant) {
+            const bool use = prefer(base == 29 ? tp->prior_plan : tp->prior_special, arms[at + 1].ms, arms[at].ms);
+            return Pick{base, use, use ? arms[at + 1].ms : arms[at].ms};
+        }
+        return Pick{arms[at].mode, arms[at].variant, arms[at].ms};
+    };
+    const size_t per_build = arms.size() / (compare_builds ? 2 : 1);
+    Pick best = pick(0); bool tuned = arms[0].alt; double tuned_ms = 0;
+    if (compare_builds) { const Pick other = pick(per_build); tuned_ms = other.ms; if (other.ms < best.ms * .99) { best = other; tuned = true; } }
+    tp->alt_of[best.kernel] = tuned; tp->alt_done[key] = true;
+    const std::string build_note = forced ? (tuned ? ", tuned build forced" : ", first build forced")
+        : !tp->alt ? std::string() : std::string(", tuned build ") + std::to_string(tuned_ms) + " ms" + (tuned ? " selected" : " not selected");
     if (padded) {
-        const double existing = arms[0].ms, plain = arms[1].ms, scheduled = arms.size() > 2 ? arms[2].ms : 0;
-        tp->use_scheduled = scheduled > 0 && prefer(tp->prior_special, scheduled, plain);
-        const double zero = tp->use_scheduled ? scheduled : plain;
-        if (tp->zero_choice < 0) tp->zero_choice = zero < existing * .98 ? 32 : 30;
-        logln("[txid-blake2b] aligned-tail selects " + std::string(tp->zero_choice != 32 ? "existing kernel" : tp->use_scheduled ? "scheduled zero-tail" : "zero-tail") +
-              " (existing " + std::to_string(existing) + " ms, zero-tail " + std::to_string(plain) + " ms" +
-              (scheduled > 0 ? ", scheduled " + std::to_string(scheduled) + " ms" : std::string()) + ")");
-        return tp->zero_choice;
+        if (want_zero) {
+            tp->use_scheduled = best.variant; tp->zero_choice = best.kernel;
+            logln("[txid-blake2b] aligned-tail selects " + std::string(tp->zero_choice != 32 ? "existing kernel" : tp->use_scheduled ? "scheduled zero-tail" : "zero-tail") +
+                  " (existing " + std::to_string(arms[0].ms) + " ms, zero-tail " + std::to_string(arms[1].ms) + " ms" +
+                  (tp->scheduled ? ", scheduled " + std::to_string(arms[2].ms) + " ms" : std::string()) + build_note + ")");
+        } else logln("[txid-blake2b] aligned-tail kernel " + std::to_string(best.kernel) + " (first build " + std::to_string(arms[0].ms) + " ms" + build_note + ")");
+        return tp->zero_choice >= 0 ? tp->zero_choice : 32;
     }
-    const bool use = prefer(base == 29 ? tp->prior_plan : tp->prior_special, arms[1].ms, arms[0].ms);
-    if (base == 29) { tp->plan_choice = use; tp->use_plan29 = use; }
-    else { tp->straddle_choice = use; tp->use_straddle = use; }
-    logln("[txid-blake2b] hash kernel " + std::to_string(base) + " selects " + std::string(use ? (base == 29 ? "planned" : "split-nonce") : "standard") +
-          " (standard " + std::to_string(arms[0].ms) + " ms, " + (base == 29 ? "planned " : "split-nonce ") + std::to_string(arms[1].ms) + " ms)");
+    if (want_variant) {
+        if (base == 29) { tp->plan_choice = best.variant; tp->use_plan29 = best.variant; }
+        else { tp->straddle_choice = best.variant; tp->use_straddle = best.variant; }
+        logln("[txid-blake2b] hash kernel " + std::to_string(base) + " selects " + std::string(best.variant ? (base == 29 ? "planned" : "split-nonce") : "standard") +
+              " (standard " + std::to_string(arms[0].ms) + " ms, " + (base == 29 ? "planned " : "split-nonce ") + std::to_string(arms[1].ms) + " ms" + build_note + ")");
+    } else logln("[txid-blake2b] hash kernel " + std::to_string(base) + " (first build " + std::to_string(arms[0].ms) + " ms" + build_note + ")");
     return base;
 }
 
@@ -1062,6 +1177,7 @@ int main(int argc, char **argv) {
     std::string proxi, token, tokenFile, keyfile, seedhex, name, selftest, gpus, variant, apiBind, kernelFile, user, checkPool;
     int groups = 0, iters = 0; double bench = 0, autotuneSecs = 0; bool noAutotune = false; bool fetest = false, listVariants = false, listDevices = false, verify = false, verifyPipeline = false;
     double txidBench = 0; bool txidSelftest = false, txidZeroTail = false; int txidPrefix = 600, txidLaunchMs = 40;
+    int probeDev = -1; std::string probeOpts;
     ConsoleOpts con;
     pxtune::Settings tune; std::string tune_error;   // optional GPU tuning (px_tune.h)
     sock_init();
@@ -1085,6 +1201,7 @@ int main(int argc, char **argv) {
         else if (a == "--variant") next(variant);
         else if (a == "--kernel-file") next(kernelFile);
         else if (a == "--build-opts") next(g_extra_build);
+        else if (a == "--probe-build") { std::string s; next(s); probeDev = atoi(s.c_str()); next(probeOpts); }
         else if (a == "--selftest") { selftest = "embedded"; if (i + 1 < argc && argv[i + 1][0] != '-') selftest = argv[++i]; }
         else if (a == "--fetest") fetest = true;
         else if (a == "--verify") verify = true;
@@ -1120,6 +1237,7 @@ int main(int argc, char **argv) {
     else g_kernel_src.assign((const char *)CL_SRC, CL_SRC_LEN);
     enumerate_devices();
     if (g_devs.empty()) { fprintf(stderr, "no OpenCL GPU found (is the OpenCL ICD installed? ROCm: /etc/OpenCL/vendors)\n"); return 2; }
+    if (probeDev >= 0) return probeDev < (int)g_devs.size() ? probe_build(g_devs[probeDev], probeOpts) : 1;   // see tx_probe_opts()
     if (listDevices) { for (size_t i = 0; i < g_devs.size(); i++) printf("%zu: %s, %u CUs, bus %d, platform %s\n", i, dev_label(g_devs[i]).c_str(), g_devs[i].cus, g_devs[i].bus, g_devs[i].platname.c_str()); return 0; }
     std::vector<int> devs;
     if (!parse_devices(gpus, (int)g_devs.size(), devs)) return 1;
