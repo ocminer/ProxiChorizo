@@ -17,7 +17,12 @@ sed -i "s/^CUSTOM_API_PORT=.*/CUSTOM_API_PORT=$API_PORT/" mmp-external.conf 2>/d
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 BIN=./proxichorizo
 if [[ ${MINER:-} == cl || ( ${MINER:-} != cuda && ! -e /dev/nvidiactl && -x ./proxichorizo-cl ) ]]; then BIN=./proxichorizo-cl; fi
-CMD=("$BIN" --proxi "$POOL" --token "$USERV" --api-bind "127.0.0.1:$API_PORT" --name "${WORKER_NAME:-mmpos}")
+# SuprRigs options go into the extra arguments as they are: --allow-master-control, --idle (then pool and user may stay
+# empty), --suprrigs-host H[:P], --no-discover, --master-relearn.
+CMD=("$BIN")
+[[ -n $POOL ]] && CMD+=(--proxi "$POOL")
+[[ -n $USERV ]] && CMD+=(--token "$USERV")
+CMD+=(--api-bind "127.0.0.1:$API_PORT" --name "${WORKER_NAME:-mmpos}")
 [[ $PASS =~ ^[0-9a-fA-F]{64} ]] && CMD+=(--seed-hex "${PASS:0:64}")   # anything else ("x", a pool password) is not a seed
 CMD+=("${FINAL[@]}")
 echo "Starting ProxiChorizo ($BIN)"

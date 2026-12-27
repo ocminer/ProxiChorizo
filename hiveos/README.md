@@ -1,7 +1,7 @@
-# ProxiChorizo 2.1.6 on HiveOS
+# ProxiChorizo 2.1.7 on HiveOS
 
 Use the custom miner package for NVIDIA or AMD:
-https://github.com/ocminer/ProxiChorizo/releases/download/v2.1.6/proxichorizo-hiveos.tar.gz
+https://github.com/ocminer/ProxiChorizo/releases/download/v2.1.7/proxichorizo-hiveos.tar.gz
 
 | Flight sheet field | Value |
 |---|---|
@@ -37,6 +37,19 @@ kernel comparison remain. In keyless Blake2b mode, OpenCL skips legacy VRF progr
 compilation entirely. A cached legacy profile now compiles only its selected
 variant. These changes address repeated startup work, not a new AMD hashrate gain.
 The reported ten-card RX 5700 XT setup was not available for a physical timing test.
+
+## SuprRigs
+
+The rig reports to a SuprRigs on your local network by itself (read-only; your wallet address is never sent).
+Settings for **Extra config**, one per line:
+
+```sh
+MASTER_CONTROL=1          # the paired SuprRigs may start and stop mining here (pairing code in the miner log)
+IDLE=1                    # do not mine yet, wait to be started from SuprRigs; pool and wallet may then stay empty
+SUPRRIGS_HOST=10.0.0.5    # a SuprRigs in another network of yours
+SUPRRIGS=0                # do not look for SuprRigs
+MASTER_RELEARN=1          # forget the paired SuprRigs once, then remove the line again
+```
 
 Long jobs are negotiated automatically on both backends. Older pools and ordinary
 jobs still work. The miner does not change clocks, fans or power allowances.

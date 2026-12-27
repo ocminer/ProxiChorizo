@@ -74,4 +74,41 @@ with tempfile.TemporaryDirectory(prefix="proxichorizo-launchers-") as temp:
             assert argv[argv.index("--proxi") + 1] == want_url, (launcher, argv)
             assert (argv[argv.index("--seed-hex") + 1] if "--seed-hex" in argv else None) == want_seed, (launcher, argv)
             count += 1
+    # SuprRigs settings: idle needs neither pool nor wallet; the other settings map to their options.
+    for launcher in ["hiveos/h-run.sh", "mmpos/mmpos-run.sh", "smos/smos-run.sh"]:
+        for extra, want, absent in [(dict(IDLE="1"), ["--idle", "--allow-master-control"], ["--proxi", "--token", "--no-discover"]),
+                                    (dict(POOL_URL="proxi.example.invalid:3355", TOKEN="test", MASTER_CONTROL="1", SUPRRIGS_HOST="10.0.0.5:8421"),
+                                     ["--allow-master-control", "--suprrigs-host", "10.0.0.5:8421", "--proxi"], ["--idle"]),
+                                    (dict(POOL_URL="proxi.example.invalid:3355", TOKEN="test", SUPRRIGS="0", MASTER_RELEARN="1"),
+                                     ["--no-discover", "--master-relearn"], ["--idle", "--allow-master-control"]),
+                                    (dict(POOL_URL="proxi.example.invalid:3355", TOKEN="test"), ["--proxi"],
+                                     ["--idle", "--allow-master-control", "--no-discover", "--suprrigs-host", "--master-relearn"])]:
+            work = base / str(count)
+            work.mkdir()
+            shutil.copy2(ROOT / launcher, work / pathlib.Path(launcher).name)
+            capture = work / "arguments.json"
+            (work / "proxichorizo").write_text(stub)
+            (work / "proxichorizo").chmod(0o755)
+            (work / "h-manifest.conf").write_text('CUSTOM_CONFIG_FILENAME="' + str(work / "unused.conf") + '"\nCUSTOM_LOG_BASENAME="' + str(work / "miner") + '"\n')
+            env = dict(os.environ)
+            for name in ["PASSWORD", "POOL", "WALLET", "KEY_FILE", "SEED", "POOL_URL", "TOKEN", "EXTRA_ARGS", "DEVICES", "IDLE", "MASTER_CONTROL",
+                         "SUPRRIGS", "SUPRRIGS_HOST", "MASTER_RELEARN"]:
+                env.pop(name, None)
+            env.update(extra, MINER="cuda", PX_TEST_CAPTURE=str(capture))
+            subprocess.run(["bash", str(work / pathlib.Path(launcher).name)], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            argv = json.loads(capture.read_text())
+            assert all(x in argv for x in want) and not any(x in argv for x in absent), (launcher, extra, argv)
+            count += 1
+    work = base / str(count)
+    work.mkdir()
+    shutil.copy2(ROOT / "mmpos/mmp-launch.sh", work / "mmp-launch.sh")
+    capture = work / "arguments.json"
+    (work / "proxichorizo").write_text(stub)
+    (work / "proxichorizo").chmod(0o755)
+    (work / "mmp-external.conf").write_text("CUSTOM_API_PORT=4078\n")
+    env = dict(os.environ, MINER="cuda", PX_TEST_CAPTURE=str(capture))
+    subprocess.run(["bash", str(work / "mmp-launch.sh"), "--idle", "--allow-master-control"], env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    argv = json.loads(capture.read_text())
+    assert "--idle" in argv and "--allow-master-control" in argv and "--proxi" not in argv and "--token" not in argv, argv
+    count += 1
 print("Launcher regression:", count, "CPU-only cases passed")

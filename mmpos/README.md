@@ -1,7 +1,7 @@
-# ProxiChorizo 2.1.6 on mmpOS and SMOS
+# ProxiChorizo 2.1.7 on mmpOS and SMOS
 
 Both platforms use the standard Linux archive, containing CUDA and OpenCL miners:
-https://github.com/ocminer/ProxiChorizo/releases/download/v2.1.6/proxichorizo-2.1.6.tar.gz
+https://github.com/ocminer/ProxiChorizo/releases/download/v2.1.7/proxichorizo-2.1.7.tar.gz
 
 ## mmpOS
 
@@ -18,7 +18,15 @@ Use `smos-run.sh`, with `POOL_URL=stratum+tcp://proxi.suprnova.cc:3355`,
 set `EXTRA_ARGS="--no-autotune"`. `MINER=cl` explicitly selects the OpenCL backend;
 `MINER=cuda` selects CUDA. Leave the legacy seed/key unset for Blake2b pool work.
 
-The new flag uses a valid cached legacy profile or platform default. It keeps
+## SuprRigs
+
+The rig reports to a SuprRigs on your local network by itself (read-only; your wallet address is never sent).
+`mmpos-run.sh` and `smos-run.sh` take `MASTER_CONTROL=1` (the paired SuprRigs may start and stop mining),
+`IDLE=1` (wait to be started from SuprRigs; `POOL_URL` and `TOKEN` may then stay empty), `SUPRRIGS_HOST=HOST[:PORT]`,
+`SUPRRIGS=0` (do not look for SuprRigs) and `MASTER_RELEARN=1`. With `mmp-launch.sh` put `--allow-master-control`,
+`--idle`, `--suprrigs-host`, `--no-discover` or `--master-relearn` into the extra arguments.
+
+The `--no-autotune` flag uses a valid cached legacy profile or platform default. It keeps
 mandatory verification and the brief Blake2b kernel comparison. Do not combine it
 with `--autotune`. Long-job negotiation is automatic and ordinary jobs remain
 supported. The miner never changes clocks, fans or power allowances.
