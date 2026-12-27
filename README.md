@@ -16,9 +16,18 @@ own `proxi node mine` controller also supports keyless Blake2b work. Earlier VRF
 work remains available for legacy jobs. All kernels remain readable; the miner
 does not change clocks, power allowances or fans unless you give one of the [tuning options](USAGE.md#6c-gpu-tuning-optional).
 
-Setup: [current quick start](QUICKSTART-v2.1.6.md) · [usage](USAGE.md) · [HiveOS](hiveos/README.md) ·
+Setup: [current quick start](QUICKSTART-v2.1.7.md) · [usage](USAGE.md) · [HiveOS](hiveos/README.md) ·
 [Docker](docker/README.md) · [mmpOS / SMOS](mmpos/README.md) ·
 [ready-to-edit examples](examples/README.md).
+
+### 2.1.7 — SuprRigs link
+
+Running more than one rig? **SuprRigs** is our management software for mining rigs. On Linux, HiveOS, mmpOS and SMOS
+ProxiChorizo now finds a SuprRigs on your local network by itself and shows up there with its cards, hashrate, shares,
+temperatures and power: read-only, only on your own network, and your wallet address is never sent. With
+`--allow-master-control` and a pairing code your SuprRigs may start and stop mining, and `--idle` lets a rig wait
+to be started from it. `--no-discover` turns the link off. Mining speed is unchanged.
+[Options](USAGE.md#6d-suprrigs-fleet-dashboard) · [Release notes](RELEASE-v2.1.7.md).
 
 ### 2.1.6 — faster on NVIDIA RTX 50 series and AMD cards
 
@@ -495,9 +504,9 @@ distribution); the Windows archive brings its own. The pool's certificate is che
   PROX address, password empty for Blake2b. Worker name = the rig name. Existing tokens also work.
 * **MMPOS / SMOS:** the same tarball, launchers `mmpos-run.sh` / `smos-run.sh`; pool URL as
   above, user = PROX address (or existing token), password empty for Blake2b (see [USAGE.md](USAGE.md)).
-* **Docker (NVIDIA):** `ocminersupr/proxichorizo:2.1.6` with `TOKEN=YOUR_PROX_ADDRESS`
+* **Docker (NVIDIA):** `ocminersupr/proxichorizo:2.1.7` with `TOKEN=YOUR_PROX_ADDRESS`
   and optionally `POOL_URL` (default `stratum+tcp://proxi.suprnova.cc:3355`); see `docker/README.md`.
-* **Docker (AMD):** `ocminersupr/proxichorizo:2.1.6-amd` (also `:amd`), the OpenCL miner with AMD's
+* **Docker (AMD):** `ocminersupr/proxichorizo:2.1.7-amd` (also `:amd`), the OpenCL miner with AMD's
   ROCm OpenCL runtime inside; the host needs only the amdgpu driver (`--device /dev/kfd --device /dev/dri`).
 
 ### Is it working?

@@ -226,7 +226,7 @@ can read ProxiChorizo. `-b` takes the same values as in ccminer: `-b 4068`, `-b 
 ```
 ./proxichorizo ... -b 4068
 echo summary | nc 127.0.0.1 4068
-NAME=ProxiChorizo;VER=2.1.6;API=1.9;ALGO=txid-blake2b;GPUS=1;KHS=21937500.00;SOLV=0;ACC=42;REJ=0;ACCMN=1.234;DIFF=38.000000;NETKHS=0;POOLS=1;WAIT=0;UPTIME=2042;TS=1795960000|
+NAME=ProxiChorizo;VER=2.1.7;API=1.9;ALGO=txid-blake2b;GPUS=1;KHS=21937500.00;SOLV=0;ACC=42;REJ=0;ACCMN=1.234;DIFF=38.000000;NETKHS=0;POOLS=1;WAIT=0;UPTIME=2042;TS=1795960000|
 ```
 
 | Command | Answer |
@@ -300,6 +300,31 @@ give one of these options:
 
 Clock offsets are at your own risk: the stable range differs from card to card, and an offset that is
 too high can crash the driver. Raise it in small steps and watch the `invalid` count in the statistics.
+
+## 6d. SuprRigs (fleet dashboard)
+
+Running more than one rig? **SuprRigs** is our management software for mining rigs: one page that shows all your rigs,
+cards, hashrates, shares, temperatures and power. ProxiChorizo on Linux finds a SuprRigs on your local network by itself
+and reports to it.
+
+- **It stays on your own network.** SuprRigs only announces itself on the local LAN, and the miner only answers there.
+  No SuprRigs in your network? Then nothing is sent, and there is nothing for you to do.
+- **It is read-only by default.** Starting or stopping a rig from SuprRigs works only if you allow it on that rig
+  yourself with `--allow-master-control` and confirm it with a pairing code.
+- **Your wallet address is never sent.** SuprRigs sees the machine name, the worker name, the pool host and the card readings.
+
+| Option | What it does |
+|---|---|
+| *(none)* | Looks for SuprRigs on the local network and reports to it, read-only. |
+| `--no-discover` | Do not look for SuprRigs. |
+| `--suprrigs-host HOST[:PORT]` | Report to the SuprRigs at this address, for example in another network of yours. |
+| `--allow-master-control` | Let your paired SuprRigs start, stop and restart mining. The miner prints the pairing code at the first contact. |
+| `--idle` | Start without mining and wait to be started from SuprRigs; no pool or address is needed on the rig. Needs `--allow-master-control`. |
+| `--master-relearn` | Forget the paired SuprRigs, for example after you reinstalled it. |
+
+On HiveOS, mmpOS (`mmpos-run.sh`) and SMOS the same is set with `SUPRRIGS=0`, `SUPRRIGS_HOST=HOST[:PORT]`,
+`MASTER_CONTROL=1`, `IDLE=1` and `MASTER_RELEARN=1`; with mmpOS's `mmp-launch.sh` put the options into the extra arguments.
+The Windows packages and the Docker images do not have the SuprRigs link yet.
 
 ## 7. Troubleshooting
 
