@@ -9,10 +9,13 @@ ADD --chmod=0644 https://curl.se/ca/cacert.pem /etc/ssl/certs/ca-certificates.cr
 RUN chmod 755 /etc/ssl /etc/ssl/certs \
     && find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) -exec sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g; s|http://security.ubuntu.com|https://security.ubuntu.com|g' {} + \
     && apt-get -o Acquire::Retries=3 update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates g++ make python3 ocl-icd-opencl-dev opencl-headers && rm -rf /var/lib/apt/lists/*
+      ca-certificates curl g++ make python3 ocl-icd-opencl-dev opencl-headers && rm -rf /var/lib/apt/lists/* \
+    && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+ENV PATH=/root/.cargo/bin:$PATH
 WORKDIR /src
 COPY proxichorizo.cu px_tune.h vectors.json txid_blake2b.h txid_zero_tail.h txid_vectors.h ./
 COPY opencl/ opencl/
+COPY suprrigs/ suprrigs/
 COPY scripts/build.py scripts/
 RUN python3 scripts/build.py --kind opencl --output opencl/proxichorizo-cl && strip opencl/proxichorizo-cl
 

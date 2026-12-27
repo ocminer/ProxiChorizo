@@ -22,7 +22,7 @@ Setup: [current quick start](QUICKSTART-v2.1.7.md) · [usage](USAGE.md) · [Hive
 
 ### 2.1.7 — SuprRigs link
 
-Running more than one rig? **SuprRigs** is our management software for mining rigs. On Linux, HiveOS, mmpOS and SMOS
+Running more than one rig? **SuprRigs** is our management software for mining rigs. On Linux, HiveOS, mmpOS, SMOS and in the Docker images
 ProxiChorizo now finds a SuprRigs on your local network by itself and shows up there with its cards, hashrate, shares,
 temperatures and power: read-only, only on your own network, and your wallet address is never sent. With
 `--allow-master-control` and a pairing code your SuprRigs may start and stop mining, and `--idle` lets a rig wait

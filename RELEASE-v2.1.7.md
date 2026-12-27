@@ -25,6 +25,7 @@ temperatures and power. ProxiChorizo now finds a SuprRigs on your local network 
 
 The HiveOS, mmpOS and SMOS start files take the same as settings: `SUPRRIGS=0`, `SUPRRIGS_HOST=HOST[:PORT]`,
 `MASTER_CONTROL=1`, `IDLE=1`, `MASTER_RELEARN=1` (with mmpOS's `mmp-launch.sh`: the options as extra arguments).
+The Docker images take the same settings; a container needs `SUPRRIGS_HOST`, because it does not hear the local network.
 
 ## Tested
 
@@ -33,7 +34,7 @@ The HiveOS, mmpOS and SMOS start files take the same as settings: `SUPRRIGS=0`, 
 
 ## Scope
 
-- The Windows packages and the Docker images do not have the SuprRigs link yet; there the miner is as in 2.1.6
+- The Windows packages do not have the SuprRigs link yet; there the miner is as in 2.1.6
   and refuses the SuprRigs options with a message.
 - Card settings sent from SuprRigs were not tested with ProxiChorizo.
 - Other cards than the three above were not run with the link; the mining path itself is the 2.1.6 one.

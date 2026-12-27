@@ -38,6 +38,15 @@ Compilation time varies with the card and driver. Keyless Blake2b mining in 2.1.
 skips unused legacy VRF programs; a valid cached legacy profile also avoids compiling
 an unused default variant. No exact startup time is promised for a particular rig.
 
+## SuprRigs
+
+A container does not hear a SuprRigs on the local network, so name it: `-e SUPRRIGS_HOST=HOST[:PORT]` (port 8421 unless
+given). The container then shows up in your SuprRigs with its cards, hashrate, shares, temperatures and power; your wallet
+address is never sent. `-e MASTER_CONTROL=1` lets your paired SuprRigs start and stop mining, `-e IDLE=1` waits to be
+started from it (`TOKEN` is then not needed). The rig keeps its identity in `/root/.config/suprminer/suprrigs`: mount a
+volume there (`-v proxichorizo-id:/root/.config/suprminer`) so a restarted container is the same rig again.
+For rented machines see the SuprRigs guide: https://github.com/ocminer/suprrigs#rented-and-remote-machines
+
 Arguments after the image name bypass the env front end and go straight to the miner:
 `docker run --rm --gpus all ocminersupr/proxichorizo:2.1.7 --hash-bench 10`.
 

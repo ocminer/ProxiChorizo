@@ -324,7 +324,9 @@ and reports to it.
 
 On HiveOS, mmpOS (`mmpos-run.sh`) and SMOS the same is set with `SUPRRIGS=0`, `SUPRRIGS_HOST=HOST[:PORT]`,
 `MASTER_CONTROL=1`, `IDLE=1` and `MASTER_RELEARN=1`; with mmpOS's `mmp-launch.sh` put the options into the extra arguments.
-The Windows packages and the Docker images do not have the SuprRigs link yet.
+The Docker images take the same settings as environment variables; a container needs `SUPRRIGS_HOST=HOST[:PORT]`, because
+it does not hear the local network ([Docker](docker/README.md#suprrigs)).
+The Windows packages do not have the SuprRigs link yet.
 
 ## 7. Troubleshooting
 
