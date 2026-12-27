@@ -4659,6 +4659,86 @@ static bool load_seed(const std::string &seedhex, const std::string &keyfile, ui
     return true;
 }
 
+// ---- SuprRigs: the fleet dashboard a farm runs on one of its rigs (https://github.com/ocminer/suprrigs) ----
+// Without --allow-master-control the miner only reports. With it this process supervises the miner (the
+// same program, started again as a child): the paired master can stop, start and restart it, start it on
+// the pool and wallet the admin set up there (--idle: wait for that), and apply measured card settings.
+struct SuprRigsOpts { std::string host; bool discover = true, control = false, relearn = false, idle = false, used = false; };
+static const char *SUPRRIGS_USAGE =
+    "SuprRigs (fleet dashboard):\n"
+    "  (default)                a SuprRigs master on the local network is found by itself and gets this rig's readings\n"
+    "  --no-discover            do not look for a SuprRigs master\n"
+    "  --suprrigs-host H[:P]    report to the SuprRigs master at this address (other networks; default port 8421)\n"
+    "  --allow-master-control   the paired master may stop, start and restart mining here, start it on a coin and set the cards\n"
+    "  --idle                   with --allow-master-control: do not mine yet, wait to be started from SuprRigs (no pool needed)\n"
+    "  --master-relearn         forget the paired master, so this rig can be paired with another one\n";
+static bool parse_suprrigs_opt(const std::string &a, int &i, int argc, char **argv, SuprRigsOpts &o) {
+    if (a == "--no-discover") o.discover = false;
+    else if (a == "--suprrigs-host") { if (i + 1 < argc) o.host = argv[++i]; }
+    else if (a == "--allow-master-control") o.control = true;
+    else if (a == "--idle") o.idle = true;
+    else if (a == "--master-relearn") o.relearn = true;
+    else return false;
+    if (a != "--no-discover") o.used = true;
+    return true;
+}
+#ifdef PX_SUPRRIGS
+#include "suprrigs.h"
+static suprrigs_opts suprrigs_c_opts(const SuprRigsOpts &o) { suprrigs_opts c = { "ProxiChorizo", PX_VERSION, o.host.empty() ? nullptr : o.host.c_str(), o.discover ? 1 : 0, o.relearn ? 1 : 0 }; return c; }
+// Before any GPU work: -1 = go on as a miner, otherwise the exit code of the supervising process.
+static int suprrigs_begin(const SuprRigsOpts &o, int argc, char **argv, bool has_pool) {
+    if (suprrigs_is_child()) return -1;
+    if (o.idle && !o.control) { fprintf(stderr, "--idle needs --allow-master-control: an idle rig is started from SuprRigs\n"); return 1; }
+    if (!o.control) return -1;
+    suprrigs_opts c = suprrigs_c_opts(o);
+    suprrigs_job_opts j = { "", "-o", "-u", "-p", "-o,--proxi,--url,-u,--user,-p,--pass,--token,--token-file" };
+    return suprrigs_supervise(&c, &j, o.idle ? 1 : 0, has_pool ? 1 : 0, argc, argv);
+}
+// The readings in SuprRigs form. The login is never sent: only the worker name and the pool's host and port.
+static std::string suprrigs_json(Shared &sh) {
+    std::lock_guard<std::mutex> l(sh.mu);
+    uint64_t up = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - sh.started).count();
+    auto num = [](double v, const char *f) { char b[48]; snprintf(b, sizeof b, f, v); return std::string(b); };
+    double total = 0; int hashing = 0; std::string cards;
+    for (auto &g : sh.gpus) {
+        const double rate = (g.dead || g.paused) ? 0 : g.rate;
+        total += rate; if (rate > 0) hashing++;
+        const std::string bus = g.bus.size() > 7 ? g.bus.substr(g.bus.size() - 7) : g.bus;
+        const bool amd = g.name.find("Radeon") != std::string::npos || g.name.find("AMD") != std::string::npos, intel = g.name.find("Intel") != std::string::npos;
+        if (!cards.empty()) cards += ",";
+        cards += "{\"index\":" + std::to_string(g.ordinal) + ",\"bus\":\"" + json_escape(bus) + "\",\"name\":\"" + json_escape(g.name) + "\",\"vendor\":\"" + (amd ? "AMD" : intel ? "Intel" : "NVIDIA") +
+                 "\",\"algo\":\"prox\",\"hashrate\":" + num(rate, "%.0f") + ",\"accepted\":" + std::to_string(g.accepted) + ",\"rejected\":" + std::to_string(g.rejected);
+        if (g.sens.temp >= 0) cards += ",\"temp\":" + std::to_string(g.sens.temp);
+        if (g.sens.mem_temp >= 0) cards += ",\"mem_temp\":" + std::to_string(g.sens.mem_temp);
+        if (g.sens.fan >= 0) cards += ",\"fan\":" + std::to_string(g.sens.fan);
+        if (g.sens.power >= 0) cards += ",\"power\":" + num(g.sens.power, "%.1f");
+        if (g.sens.clock > 0) cards += ",\"core_mhz\":" + std::to_string(g.sens.clock);
+        if (g.sens.mem_clock > 0) cards += ",\"mem_mhz\":" + std::to_string(g.sens.mem_clock);
+        cards += ",\"fault\":\"" + (g.dead ? json_escape(g.reason.empty() ? std::string("the card stopped working") : g.reason) : std::string()) + "\"}";
+    }
+    const std::string &login = sh.user.empty() ? sh.name : sh.user;
+    const size_t dot = login.rfind('.');
+    const std::string worker = sh.user.empty() ? sh.name : dot == std::string::npos ? std::string() : login.substr(dot + 1);
+    return std::string("{\"active\":") + (hashing ? "true" : "false") + ",\"state\":\"" + (hashing ? "mining" : sh.ledger_pause ? "waiting for the pool" : "starting") + "\",\"algo\":\"prox\",\"pool\":\"" +
+           json_escape(sh.url.host) + ":" + std::to_string(sh.url.port) + "\",\"worker\":\"" + json_escape(worker) + "\",\"uptime_s\":" + std::to_string(up) + ",\"hashrate\":" + num(total, "%.0f") +
+           ",\"accepted\":" + std::to_string(sh.shares.load() + sh.solutions.load()) + ",\"rejected\":" + std::to_string(sh.rejected.load()) + ",\"stale\":" + std::to_string(sh.stale.load()) + ",\"cards\":[" + cards + "]}";
+}
+// Once mining is set up: the link (or, under a supervisor, the hand-over of the readings to it).
+static void suprrigs_start(const SuprRigsOpts &o, Shared &sh) {
+    if (!suprrigs_is_child() && !o.discover && o.host.empty()) return;
+    static SuprRigsOpts keep; keep = o;
+    suprrigs_opts c = suprrigs_c_opts(keep);
+    suprrigs_report_start(&c);
+    std::thread([&sh] { for (;;) { suprrigs_report(suprrigs_json(sh).c_str()); std::this_thread::sleep_for(std::chrono::seconds(2)); } }).detach();
+}
+#else
+static int suprrigs_begin(const SuprRigsOpts &o, int, char **, bool) {
+    if (o.used) { fprintf(stderr, "this build of ProxiChorizo has no SuprRigs link; use a release package\n"); return 1; }
+    return -1;
+}
+static void suprrigs_start(const SuprRigsOpts &, Shared &) {}
+#endif
+
 // selftest: every vector through the variant, intermediates compared with the Go reference
 static int run_selftest(const VariantOps *ops, const std::string &path) {
     std::ifstream f(path); if (!f) { fprintf(stderr, "cannot open %s\n", path.c_str()); return 2; }
@@ -4919,6 +4999,7 @@ static void usage() {
         "  --hash-bench [SECS] measure the hash rate (GH/s) on every selected GPU and exit (--hash-prefix-len N, default 600)\n"
         "  --hash-launch-ms N target length of one hash launch (default 40)\n", CONSOLE_USAGE);
     fputs(pxtune::USAGE, stderr);
+    fputs(SUPRRIGS_USAGE, stderr);
 }
 
 // -d 0,1,2,3 (also "all"): device indices, each once, within the device count
@@ -4967,7 +5048,7 @@ int main(int argc, char **argv) {
 #endif
     int blocks = 0, threads = 0, iters = 0; double bench = 0, autotuneSecs = 0; bool noAutotune = false; bool fetest = false, listVariants = false, verify = false;
     double txidBench = 0; bool txidSelftest = false, txidZeroTail = false; int txidPrefix = 600, txidLaunchMs = 40;
-    ConsoleOpts con;
+    ConsoleOpts con; SuprRigsOpts sr;
     pxtune::Settings tune; std::string tune_error;   // optional GPU tuning (px_tune.h)
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -5003,9 +5084,11 @@ int main(int argc, char **argv) {
         else if (a == "--hash-prefix-len") { std::string s; next(s); txidPrefix = atoi(s.c_str()); }
         else if (a == "--hash-launch-ms") { std::string s; next(s); txidLaunchMs = std::max(5, std::min(1000, atoi(s.c_str()))); }
         else if (parse_console_opt(a, i, argc, argv, con)) {}
+        else if (parse_suprrigs_opt(a, i, argc, argv, sr)) {}
         else if (pxtune::parse_opt(a, i, argc, argv, tune, tune_error)) { if (!tune_error.empty()) { fprintf(stderr, "%s\n", tune_error.c_str()); return 1; } }
         else { fprintf(stderr, "unknown option %s\n\n", a.c_str()); usage(); return 1; }
     }
+    { const int rc = suprrigs_begin(sr, argc, argv, !proxi.empty()); if (rc >= 0) return rc; }
     if (noAutotune && autotuneSecs > 0) { fprintf(stderr, "--no-autotune conflicts with --autotune\n"); return 1; }
     if (txidZeroTail && (txidBench <= 0 || txidPrefix < 120 || txidPrefix > 65536 || txidPrefix % 128 != 120)) { fprintf(stderr, "--hash-zero-tail needs --hash-bench and a prefix length congruent to 120 modulo 128\n"); return 1; }
     console_setup(con);
@@ -5215,6 +5298,7 @@ int main(int argc, char **argv) {
         pxtune::apply_all(tuned, tune, [](const std::string &line) { logln(line); }, finish_stop);
     }
     g_sh = &sh; signal(SIGINT, on_signal); signal(SIGTERM, on_signal);
+    suprrigs_start(sr, sh);
     std::vector<std::thread> th;
     if (sh.url.stratum) th.emplace_back(stratum_client, std::ref(sh));
     else { th.emplace_back(poller, std::ref(sh)); th.emplace_back(reporter, std::ref(sh)); }

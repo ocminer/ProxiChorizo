@@ -1139,6 +1139,7 @@ static void usage() {
         "  --hash-zero-tail   benchmark the padded layout (use --hash-prefix-len 504)\n"
         "  --hash-launch-ms N target length of one hash launch (default 40)\n", CONSOLE_USAGE);
     fputs(pxtune::USAGE, stderr);
+    fputs(SUPRRIGS_USAGE, stderr);
 }
 
 // -d 0,1,2,3 (also "all"): device indices, each once, within the device count
@@ -1178,7 +1179,7 @@ int main(int argc, char **argv) {
     int groups = 0, iters = 0; double bench = 0, autotuneSecs = 0; bool noAutotune = false; bool fetest = false, listVariants = false, listDevices = false, verify = false, verifyPipeline = false;
     double txidBench = 0; bool txidSelftest = false, txidZeroTail = false; int txidPrefix = 600, txidLaunchMs = 40;
     int probeDev = -1; std::string probeOpts;
-    ConsoleOpts con;
+    ConsoleOpts con; SuprRigsOpts sr;
     pxtune::Settings tune; std::string tune_error;   // optional GPU tuning (px_tune.h)
     sock_init();
     for (int i = 1; i < argc; i++) {
@@ -1220,9 +1221,11 @@ int main(int argc, char **argv) {
         else if (a == "--hash-prefix-len") { std::string s; next(s); txidPrefix = atoi(s.c_str()); }
         else if (a == "--hash-launch-ms") { std::string s; next(s); txidLaunchMs = std::max(5, std::min(1000, atoi(s.c_str()))); }
         else if (parse_console_opt(a, i, argc, argv, con)) {}
+        else if (parse_suprrigs_opt(a, i, argc, argv, sr)) {}
         else if (pxtune::parse_opt(a, i, argc, argv, tune, tune_error)) { if (!tune_error.empty()) { fprintf(stderr, "%s\n", tune_error.c_str()); return 1; } }
         else { fprintf(stderr, "unknown option %s\n\n", a.c_str()); usage(); return 1; }
     }
+    { const int rc = suprrigs_begin(sr, argc, argv, !proxi.empty()); if (rc >= 0) return rc; }
     if (noAutotune && autotuneSecs > 0) { fprintf(stderr, "--no-autotune conflicts with --autotune\n"); return 1; }
     if (txidZeroTail && (txidBench <= 0 || txidPrefix < 120 || txidPrefix > 65536 || txidPrefix % 128 != 120)) { fprintf(stderr, "--hash-zero-tail needs --hash-bench and a prefix length congruent to 120 modulo 128\n"); return 1; }
     console_setup(con);
@@ -1413,6 +1416,7 @@ int main(int argc, char **argv) {
         pxtune::apply_all(tuned, tune, [](const std::string &line) { logln(line); }, finish_stop);
     }
     g_sh = &sh; signal(SIGINT, on_signal); signal(SIGTERM, on_signal);
+    suprrigs_start(sr, sh);
     std::vector<std::thread> th;
     if (sh.url.stratum) th.emplace_back(stratum_client, std::ref(sh));
     else { th.emplace_back(poller, std::ref(sh)); th.emplace_back(reporter, std::ref(sh)); }

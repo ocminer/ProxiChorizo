@@ -30,6 +30,11 @@ def main():
     build.mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
 
+    # Optional SuprRigs link: SUPRRIGS_LIB = the static library, SUPRRIGS_INC = the folder of suprrigs.h.
+    sr_lib, sr_inc = os.environ.get('SUPRRIGS_LIB'), os.environ.get('SUPRRIGS_INC')
+    sr_flags = ['-DPX_SUPRRIGS', '-I' + sr_inc] if sr_lib and sr_inc and not windows else []
+    sr_link = [sr_lib, '-lm'] if sr_flags else []
+
     def run(command, cwd=ROOT):
         subprocess.run([str(x) for x in command], cwd=cwd, check=True)
 
@@ -48,7 +53,7 @@ def main():
         for attempt in range(3):
             try:
                 run([*common, '--threads', str(args.threads if attempt < 2 else 1),
-                     *shlex.split(args.archs), '-DPX_BW_PTX', '-c',
+                     *shlex.split(args.archs), '-DPX_BW_PTX', *sr_flags, '-c',
                      'proxichorizo.cu', '-o', main_obj])
                 break
             except subprocess.CalledProcessError:
@@ -63,7 +68,7 @@ def main():
             run(['cl', '/nologo', '/MT', main_obj, blackwell_obj,
                  '/Fe:' + str(output), '/link', cuda / 'lib/x64/cudart_static.lib'])
         else:
-            run([os.environ.get('CXX', 'g++'), '-o', output, main_obj, blackwell_obj,
+            run([os.environ.get('CXX', 'g++'), '-o', output, main_obj, blackwell_obj, *sr_link,
                  '-L' + str(cuda / 'lib64'), '-lcudart_static', '-static-libstdc++',
                  '-static-libgcc', '-lpthread', '-ldl', '-lrt'])
     else:
@@ -77,8 +82,8 @@ def main():
                  sdk / 'lib/OpenCL.lib', 'delayimp.lib', '/DELAYLOAD:OpenCL.dll'],
                 ROOT / 'opencl')
         else:
-            run([os.environ.get('CXX', 'g++'), *shlex.split(args.cxx_flags),
-                 '-o', output, 'proxichorizo_cl.cpp',
+            run([os.environ.get('CXX', 'g++'), *shlex.split(args.cxx_flags), *sr_flags,
+                 '-o', output, 'proxichorizo_cl.cpp', *sr_link,
                  *shlex.split(os.environ.get('CL_LDLIBS', '-lOpenCL')),
                  '-lpthread', '-ldl'], ROOT / 'opencl')
     run([output, '--help'])
