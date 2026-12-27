@@ -30,13 +30,22 @@ def main():
     build.mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    # Optional SuprRigs link: SUPRRIGS_LIB = the static library, SUPRRIGS_INC = the folder of suprrigs.h.
-    sr_lib, sr_inc = os.environ.get('SUPRRIGS_LIB'), os.environ.get('SUPRRIGS_INC')
-    sr_flags = ['-DPX_SUPRRIGS', '-I' + sr_inc] if sr_lib and sr_inc and not windows else []
-    sr_link = [sr_lib, '-lm'] if sr_flags else []
-
     def run(command, cwd=ROOT):
         subprocess.run([str(x) for x in command], cwd=cwd, check=True)
+
+    # SuprRigs link (Linux): the library in suprrigs/ is built with cargo when cargo is installed.
+    # PX_NO_SUPRRIGS=1 builds without it; SUPRRIGS_LIB + SUPRRIGS_INC take a library built elsewhere.
+    sr_lib, sr_inc = os.environ.get('SUPRRIGS_LIB'), os.environ.get('SUPRRIGS_INC')
+    if os.environ.get('PX_NO_SUPRRIGS') == '1' or windows:
+        sr_lib = sr_inc = None
+    elif not (sr_lib and sr_inc) and shutil.which('cargo'):
+        run(['cargo', 'build', '--release', '--locked', '-p', 'suprrigs-embed'], ROOT / 'suprrigs')
+        sr_lib = ROOT / 'suprrigs/target/release/libsuprrigs_embed.a'
+        sr_inc = ROOT / 'suprrigs/embed/include'
+    if not (sr_lib and sr_inc):
+        print('Building WITHOUT the SuprRigs link (no cargo found, Windows, or PX_NO_SUPRRIGS=1)', flush=True)
+    sr_flags = ['-DPX_SUPRRIGS', '-I' + str(sr_inc)] if sr_lib and sr_inc else []
+    sr_link = [str(sr_lib), '-lm'] if sr_flags else []
 
     if args.kind == 'cuda':
         nvcc = os.environ.get('NVCC', 'nvcc')

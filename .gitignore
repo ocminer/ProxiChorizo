@@ -70,3 +70,4 @@ __pycache__/
 /opencl/point-edges
 /opencl/wait-events
 /opencl/hostref/ladder-edges
+/suprrigs/target/

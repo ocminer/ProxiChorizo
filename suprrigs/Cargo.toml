@@ -1,0 +1,9 @@
+# SuprRigs miner side (same code as in keryx-miner-supr). Change it in the SuprRigs repo first, then copy it here.
+[workspace]
+resolver = "2"
+members = ["proto", "agent", "embed"]
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true
