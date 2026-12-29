@@ -1,9 +1,11 @@
 name: release
-# Builds ProxiChorizo for Linux (glibc 2.31: any distro, HiveOS, MMPOS, SMOS) and Windows (MSVC: NVIDIA CUDA
-# and AMD OpenCL),
-# packages the archives with checksums, pushes the Docker image, and publishes the GitHub release
-# of the tag with RELEASE-v<version>.md as its notes. Trigger: push a tag v<version>; the tag must
-# match PX_VERSION in proxichorizo.cu. workflow_dispatch builds artifacts without a release.
+# Builds ProxiChorizo for Linux (glibc 2.31: any distro, HiveOS, MMPOS, SMOS), packages the archives with
+# checksums, pushes the Docker image, and publishes the GitHub release of the tag with RELEASE-v<version>.md
+# as its notes. The Windows packages (MSVC: NVIDIA CUDA and AMD OpenCL) are NOT built by this workflow: our
+# own Windows build machine builds them from the two recipe jobs below ("windows", "windows-amd") and they
+# are attached to the draft release; the release job waits for them before it publishes.
+# Trigger: push a tag v<version>; the tag must match PX_VERSION in proxichorizo.cu.
+# workflow_dispatch builds the Linux artifacts without a release.
 on:
   push:
     tags: ['v*']
@@ -13,9 +15,9 @@ on:
         description: source version for a manual build (dev uses PX_VERSION)
         default: dev
       target:
-        description: jobs of a manual build (windows-amd = only the Windows AMD/OpenCL package)
+        description: jobs of a manual build (Windows packages are built on our own Windows build machine)
         type: choice
-        options: [all, windows-amd, linux-docker]
+        options: [all, linux-docker]
         default: all
 permissions:
   contents: write
@@ -117,7 +119,9 @@ jobs:
 
   windows:
     needs: version
-    if: inputs.target != 'windows-amd' && inputs.target != 'linux-docker'
+    # RECIPE ONLY: this job never runs on a GitHub machine. Windows packages are built on our own Windows
+    # build machine, which fetches the release tag and runs the steps below in order.
+    if: ${{ false }}
     runs-on: windows-2022
     timeout-minutes: 350
     steps:
@@ -172,7 +176,9 @@ jobs:
 
   windows-amd:
     needs: version
-    if: inputs.target != 'linux-docker'
+    # RECIPE ONLY: this job never runs on a GitHub machine. Windows packages are built on our own Windows
+    # build machine, which fetches the release tag and runs the steps below in order.
+    if: ${{ false }}
     runs-on: windows-2022
     timeout-minutes: 60
     env:
@@ -304,10 +310,25 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [version, linux, windows, windows-amd, docker]
+    needs: [version, linux, docker]
     runs-on: ubuntu-latest
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
+      # The two Windows packages are built on our own Windows build machine (see the jobs "windows" and
+      # "windows-amd" above) and attached to the draft release from there. Publishing waits for them.
+      - name: wait for the Windows packages and check them
+        run: |
+          VER="${{ needs.version.outputs.ver }}"
+          NEED="proxichorizo-$VER-windows-x86_64.zip proxichorizo-$VER-windows-x86_64.zip.sha256 proxichorizo-$VER-windows-amd-x86_64.zip proxichorizo-$VER-windows-amd-x86_64.zip.sha256"
+          for i in $(seq 1 300); do
+            HAVE=$(gh release view "v$VER" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            MISSING=""; for f in $NEED; do grep -qxF "$f" <<<"$HAVE" || MISSING="$MISSING $f"; done
+            [ -z "$MISSING" ] && break
+            echo "$(date -u +%T) waiting for:$MISSING"; sleep 60
+          done
+          [ -z "$MISSING" ] || { echo "The Windows packages are not attached after 5 hours:$MISSING. Attach them, then re-run this job."; exit 1; }
+          mkdir win && gh release download "v$VER" --repo "$GITHUB_REPOSITORY" --pattern "proxichorizo-$VER-windows-*" --dir win
+          (cd win && for f in *.zip; do sha256sum -c "$f.sha256"; done)
       - name: checksums and publish
         run: |
           VER="${{ needs.version.outputs.ver }}"
